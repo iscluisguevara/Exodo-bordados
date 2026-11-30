@@ -11,8 +11,8 @@ CREATE TABLE IF NOT EXISTS public.users (
     name VARCHAR(150) NOT NULL,
     email VARCHAR(255) UNIQUE NOT NULL,
     password_hash TEXT,
-    role VARCHAR(50) NOT NULL DEFAULT 'Cliente'
-        CHECK (role IN ('Administrador', 'Diseñador', 'Producción', 'Ventas', 'Cliente')),
+    role VARCHAR(50) NOT NULL DEFAULT 'cliente'
+        CHECK (role IN ('Administrador', 'Diseñador', 'Producción', 'Ventas', 'Cliente', 'cliente')),
     auth_provider VARCHAR(50) NOT NULL DEFAULT 'local'
         CHECK (auth_provider IN ('local', 'google')),
     google_id VARCHAR(255) UNIQUE NULL,

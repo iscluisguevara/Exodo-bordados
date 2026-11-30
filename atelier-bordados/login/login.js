@@ -23,7 +23,8 @@ const ROLE_DESCRIPTIONS = {
     Diseñador: 'Acceso a matrices de bordado/estampado, digitalización IA y archivos PNG de producción.',
     Producción: 'Acceso a cola de taller, especificaciones de puntadas y seguimiento de lotes.',
     Ventas: 'Acceso a cotizaciones, pedidos de clientes y aplicación de cupones comerciales.',
-    Cliente: 'Cuenta personal: realiza pedidos, guarda datos de facturación y descarga tus recibos.'
+    Cliente: 'Cuenta personal: realiza pedidos, guarda datos de facturación y descarga tus recibos.',
+    cliente: 'Cuenta personal: realiza pedidos, guarda datos de facturación y descarga tus recibos.'
 };
 
 const PAYMENT_LABELS = {
@@ -40,10 +41,12 @@ let sessionToken = null;
 let appliedCoupon = null;
 let selectedPaymentMethod = 'mercadopago';
 let taxRate = 0.16;
+let publicGoogleClientId = null;
 let lastConfirmedOrder = null;
 
 document.addEventListener('DOMContentLoaded', async () => {
     await loadPublicConfig();
+    initGoogleIdentityServices();
     loadCartFromStorage();
     restoreSessionFromStorage();
     initAuthEvents();
@@ -54,7 +57,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 });
 
 /**
- * Determina la URL base del backend compatible con desarrollo local (Live Server / Express) y producción (AWS EC2 / APP_URL)
+ * Determina la URL base del backend compatible con desarrollo local (Live Server / Express) y producción (Vercel / EC2)
  */
 function getApiUrl(endpointPath) {
     const { protocol, hostname, port } = window.location;
@@ -78,15 +81,68 @@ async function loadPublicConfig() {
         if (typeof cfg.taxRate === 'number') {
             taxRate = cfg.taxRate;
         }
-        if (cfg.googleClientId) {
-            const gOnload = document.getElementById('g_id_onload');
-            if (gOnload) {
-                gOnload.setAttribute('data-client_id', cfg.googleClientId);
-            }
+        if (cfg.googleClientId && cfg.googleClientId !== 'TU_GOOGLE_CLIENT_ID.apps.googleusercontent.com') {
+            publicGoogleClientId = cfg.googleClientId;
         }
     } catch (_) {
         // Fallback silencioso si se previsualiza sin backend activo
     }
+}
+
+/**
+ * Inicializa Google Identity Services (google.accounts.id.initialize + renderButton)
+ * únicamente cuando GOOGLE_CLIENT_ID está configurado en el servidor.
+ */
+function initGoogleIdentityServices() {
+    const btnContainer = document.getElementById('google-signin-btn');
+    const noticeEl = document.getElementById('google-config-notice');
+    if (!btnContainer) return;
+
+    if (!publicGoogleClientId) {
+        console.info('[Google OAuth 2.0] GOOGLE_CLIENT_ID no está configurado en el servidor (/api/config/public). Configúralo en .env / Vercel para habilitar Google Sign-In.');
+        btnContainer.innerHTML = '';
+        if (noticeEl) {
+            noticeEl.textContent = 'Inicio de sesión con Google disponible al configurar GOOGLE_CLIENT_ID.';
+            noticeEl.classList.remove('hidden');
+        }
+        return;
+    }
+
+    if (noticeEl) {
+        noticeEl.classList.add('hidden');
+    }
+
+    let attempts = 0;
+    const tryRenderGoogleButton = () => {
+        if (window.google && window.google.accounts && window.google.accounts.id) {
+            btnContainer.innerHTML = '';
+            window.google.accounts.id.initialize({
+                client_id: publicGoogleClientId,
+                callback: window.handleGoogleCredentialResponse,
+                ux_mode: 'popup',
+                context: 'signin',
+                auto_prompt: false
+            });
+            window.google.accounts.id.renderButton(btnContainer, {
+                type: 'standard',
+                shape: 'rectangular',
+                theme: 'filled_black',
+                text: 'continue_with',
+                size: 'large',
+                logo_alignment: 'left',
+                width: 340
+            });
+            return;
+        }
+        attempts += 1;
+        if (attempts < 25) {
+            setTimeout(tryRenderGoogleButton, 200);
+        } else {
+            console.warn('[Google OAuth 2.0] No se pudo cargar el script de Google Identity Services.');
+        }
+    };
+
+    tryRenderGoogleButton();
 }
 
 function generateFallbackEmbroideryDataUrl() {
@@ -444,7 +500,9 @@ async function authenticateWithGoogleBackend(authPayload) {
         const response = await fetch(getApiUrl('/api/auth/google'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(authPayload)
+            body: JSON.stringify({
+                credential: authPayload.credential
+            })
         });
 
         const data = await response.json();
@@ -452,40 +510,23 @@ async function authenticateWithGoogleBackend(authPayload) {
             sessionToken = data.token || null;
             applyAuthenticatedSession({
                 ...data.user,
-                googleJwt: authPayload.credential || authPayload.googleJwt
+                googleJwt: authPayload.credential
             }, true);
             return;
         }
         showAuthError(data.error || 'No se pudo verificar la sesión con Google.');
     } catch (_) {
-        // Fallback local si se prueba sin backend activo
-        applyAuthenticatedSession({
-            name: authPayload.name || 'Cliente Verificado (Google OAuth)',
-            email: authPayload.email || 'cliente.verificado@gmail.com',
-            role: authPayload.role || 'Cliente',
-            googleJwt: authPayload.credential || authPayload.googleJwt || 'DEV_LOCAL_TOKEN_SIMULATED'
-        }, false);
+        showAuthError('No se pudo conectar con el servidor para validar la sesión de Google.');
     }
 }
 
 window.handleGoogleCredentialResponse = function (response) {
-    let decodedName = 'Usuario Google';
-    let decodedEmail = '';
-    try {
-        const base64Url = response.credential.split('.')[1];
-        const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
-        const payload = JSON.parse(window.atob(base64));
-        decodedName = payload.name || decodedName;
-        decodedEmail = payload.email || decodedEmail;
-    } catch (_) {}
-
-    const selectedRole = document.getElementById('demo-role-select')?.value || 'Cliente';
+    if (!response || !response.credential) {
+        showAuthError('No se recibió una credencial válida de Google.');
+        return;
+    }
     authenticateWithGoogleBackend({
-        credential: response.credential,
-        googleJwt: response.credential,
-        name: decodedName,
-        email: decodedEmail,
-        role: selectedRole
+        credential: response.credential
     });
 };
 
@@ -523,24 +564,23 @@ function initAuthEvents() {
             sessionToken = data.token;
             applyAuthenticatedSession(data.user, true);
         } catch (_) {
-            showAuthError('No se pudo conectar con el servidor. Inicia el backend (npm start) o usa "Demo Google Local".');
+            showAuthError('No se pudo conectar con el servidor. Verifica que el backend esté activo.');
         }
     });
 
-    // Submit: Registro de cliente/usuario con rol
+    // Submit: Registro de cliente (sin enviar parámetro role; el backend asigna 'cliente' por defecto)
     document.getElementById('register-form').addEventListener('submit', async (e) => {
         e.preventDefault();
         showAuthError('');
         const name = document.getElementById('register-name').value.trim();
         const email = document.getElementById('register-email').value.trim();
         const password = document.getElementById('register-password').value;
-        const role = document.getElementById('register-role').value;
 
         try {
             const res = await fetch(getApiUrl('/api/auth/register'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name, email, password, role })
+                body: JSON.stringify({ name, email, password })
             });
             const data = await res.json();
             if (!res.ok || !data.success) {
@@ -550,20 +590,8 @@ function initAuthEvents() {
             sessionToken = data.token;
             applyAuthenticatedSession(data.user, true);
         } catch (_) {
-            // Fallback local si el backend no está encendido
-            applyAuthenticatedSession({ name, email, role }, false);
+            showAuthError('No se pudo conectar con el servidor para registrar la cuenta.');
         }
-    });
-
-    // Botón Demo Google Local
-    document.getElementById('simulate-google-btn').addEventListener('click', () => {
-        const selectedRole = document.getElementById('demo-role-select').value || 'Cliente';
-        authenticateWithGoogleBackend({
-            name: `Usuario Demo (${selectedRole})`,
-            email: `${selectedRole.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')}@atelier-demo.com`,
-            role: selectedRole,
-            googleJwt: 'DEV_LOCAL_TOKEN_SIMULATED'
-        });
     });
 
     // Cerrar sesión

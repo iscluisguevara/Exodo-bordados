@@ -1,1 +1,14 @@
-[]
+[
+  {
+    "id": "USR-ADMIN-SUP-01",
+    "name": "Administrador General Éxodo",
+    "email": "Admin1Sup@exodoadmin1.com",
+    "passwordHash": "e8a4f2c91b7d3056a9c2e4f180b3d7a5:cca5076d361c7b272ec55d2215601cf36f84a64fbcc12f332b52ef488f3cad10e3074cda2bb4702aa76ec91c16a376602fd681fe1c22e296c746e285b09d1d79",
+    "role": "Administrador",
+    "authProvider": "local",
+    "googleId": null,
+    "googleOauthDisabled": true,
+    "billing": null,
+    "createdAt": "2026-11-30T11:14:33.598Z"
+  }
+]
