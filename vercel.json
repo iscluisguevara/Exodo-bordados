@@ -1,0 +1,51 @@
+{
+  "version": 2,
+  "builds": [
+    {
+      "src": "atelier-bordados/backend/server.js",
+      "use": "@vercel/node"
+    },
+    {
+      "src": "atelier-bordados/home/**",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "atelier-bordados/login/**",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "atelier-bordados/Models/**",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "atelier-bordados/admin/**",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "atelier-bordados/footer/**",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "atelier-bordados/assets/**",
+      "use": "@vercel/static"
+    }
+  ],
+  "routes": [
+    {
+      "src": "^/api/(.*)$",
+      "dest": "atelier-bordados/backend/server.js"
+    },
+    {
+      "src": "^/$",
+      "dest": "/atelier-bordados/home/index.html"
+    },
+    {
+      "src": "^/(home|login|Models|admin|footer|assets)/(.*)$",
+      "dest": "/atelier-bordados/$1/$2"
+    },
+    {
+      "src": "^/atelier-bordados/(home|login|Models|admin|footer|assets)/(.*)$",
+      "dest": "/atelier-bordados/$1/$2"
+    }
+  ]
+}

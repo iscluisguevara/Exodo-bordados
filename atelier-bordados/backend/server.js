@@ -43,9 +43,8 @@ const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || 'TU_GOOGLE_CLIENT_ID.ap
 const AUTH_SECRET = process.env.AUTH_SECRET || 'atelier_hilo_dev_secret_cambia_en_produccion';
 const TAX_RATE = Number.isFinite(Number(process.env.TAX_RATE)) ? Number(process.env.TAX_RATE) : 0.16;
 
-// Credenciales de Mercado Pago desde variables de entorno (MP_ACCESS_TOKEN jamás se expone al frontend)
+// Credenciales de Mercado Pago desde variables de entorno (jamás se exponen al frontend)
 const MP_ACCESS_TOKEN = String(process.env.MP_ACCESS_TOKEN || '').trim();
-const MP_PUBLIC_KEY = String(process.env.MP_PUBLIC_KEY || '').trim();
 const IS_MP_CONFIGURED = Boolean(
     MercadoPagoConfig &&
     Preference &&
@@ -61,9 +60,13 @@ function getMercadoPagoClient() {
     });
 }
 
-// Configuración exclusiva del Administrador desde variables de entorno (.env)
+// Configuración exclusiva del Administrador desde variables de entorno (.env / Vercel)
 const ADMIN_EMAIL = String(process.env.ADMIN_EMAIL || '').trim();
-const ADMIN_PASSWORD_HASH = String(process.env.ADMIN_PASSWORD_HASH || '').trim();
+const RAW_ADMIN_PASSWORD = String(process.env.ADMIN_PASSWORD || '').trim();
+const ADMIN_PASSWORD_HASH = String(process.env.ADMIN_PASSWORD_HASH || '').trim() ||
+    (RAW_ADMIN_PASSWORD
+        ? `e8a4f2c91b7d3056a9c2e4f180b3d7a5:${crypto.scryptSync(RAW_ADMIN_PASSWORD, 'e8a4f2c91b7d3056a9c2e4f180b3d7a5', 64).toString('hex')}`
+        : '');
 const ADMIN_COOKIE_NAME = 'exodo_admin_token';
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 horas
 
@@ -671,7 +674,7 @@ async function findUserByEmail(email) {
         }
     }
 
-    if (IS_SERVERLESS && ADMIN_EMAIL && cleanEmail.toLowerCase() === ADMIN_EMAIL.toLowerCase()) {
+    if (ADMIN_EMAIL && ADMIN_PASSWORD_HASH && cleanEmail.toLowerCase() === ADMIN_EMAIL.toLowerCase()) {
         return {
             id: 'USR-ADMIN-SUP-01',
             name: 'Administrador General Éxodo',
@@ -851,13 +854,7 @@ async function insertOrderIntoStore(orderRecord) {
                 ]
             );
             if (rows.length > 0) {
-                const savedFromDb = mapOrderRowToRecord(rows[0]);
-                if (!IS_SERVERLESS) {
-                    const existingOrders = readJsonArray(ORDERS_FILE, []);
-                    existingOrders.unshift(savedFromDb);
-                    writeJsonArray(ORDERS_FILE, existingOrders);
-                }
-                return savedFromDb;
+                return mapOrderRowToRecord(rows[0]);
             }
         } catch (err) {
             console.error('[Supabase insertOrderIntoStore Error]:', err.message);
@@ -865,7 +862,7 @@ async function insertOrderIntoStore(orderRecord) {
         }
     }
 
-    if (!IS_SERVERLESS) {
+    if (!IS_SERVERLESS && !dbPool) {
         const existingOrders = readJsonArray(ORDERS_FILE, []);
         existingOrders.unshift(normalized);
         writeJsonArray(ORDERS_FILE, existingOrders);
@@ -1238,7 +1235,7 @@ app.get('/api/health', async (req, res) => {
 });
 
 /**
- * 1B. CONFIGURACIÓN PÚBLICA (Sin exponer jamás MP_ACCESS_TOKEN, DATABASE_URL ni credenciales administrativas)
+ * 1B. CONFIGURACIÓN PÚBLICA (Sin exponer jamás MP_ACCESS_TOKEN, MP_PUBLIC_KEY, DATABASE_URL ni credenciales administrativas)
  */
 app.get('/api/config/public', (req, res) => {
     const isGoogleConfigured =
@@ -1248,7 +1245,6 @@ app.get('/api/config/public', (req, res) => {
     res.status(200).json({
         appUrl: APP_URL,
         googleClientId: isGoogleConfigured ? GOOGLE_CLIENT_ID : null,
-        mpPublicKey: MP_PUBLIC_KEY || null,
         mercadoPagoEnabled: IS_MP_CONFIGURED,
         taxRate: TAX_RATE,
         roles: NON_ADMIN_ROLES,
@@ -2218,7 +2214,7 @@ function initJsonFile(filePath, defaultData) {
     } catch (_) {}
 }
 
-initJsonFile(PRODUCTS_FILE, [
+const DEFAULT_PRODUCTS = [
     { id: 'PRD-01', name: 'Camisa Manga Larga Oxford', category: 'Bordado en playeras', price: 890, description: 'Algodón Egipcio 100% con cuello estructurado.' },
     { id: 'PRD-02', name: 'Camisa Manga Corta', category: 'Bordado en playeras', price: 790, description: 'Popelina fina respirable de corte contemporáneo.' },
     { id: 'PRD-03', name: 'Playera Crewneck Heavyweight', category: 'Bordado en playeras', price: 520, description: 'Jersey peinado 280 GSM.' },
@@ -2231,17 +2227,19 @@ initJsonFile(PRODUCTS_FILE, [
     { id: 'PRD-10', name: 'Tarjetas de Presentación (100 pzas)', category: 'Tarjetas de presentación', price: 290, description: 'Papel couché 350g con laminado mate.' },
     { id: 'PRD-11', name: 'Lona Publicitaria Front 13oz (m²)', category: 'Lonas publicitarias', price: 220, description: 'Impresión gran formato resistente a exterior.' },
     { id: 'PRD-12', name: 'Plumas y Artículos Promocionales (50 pzas)', category: 'Artículos promocionales', price: 650, description: 'Serigrafía a 1 tinta para eventos o empresas.' }
-]);
+];
 
-initJsonFile(INVENTORY_FILE, [
+const DEFAULT_INVENTORY = [
     { id: 'INV-01', item: 'Playeras Lisas (Surtido Tallas)', stock: 140, minStock: 30, unit: 'pzas' },
     { id: 'INV-02', item: 'Gorras 6 Paneles Base', stock: 85, minStock: 20, unit: 'pzas' },
     { id: 'INV-03', item: 'Tazas Blancas Sublimables 11oz', stock: 200, minStock: 50, unit: 'pzas' },
     { id: 'INV-04', item: 'Vasos Térmicos 20oz', stock: 45, minStock: 15, unit: 'pzas' },
     { id: 'INV-05', item: 'Conos de Hilo Bordado Rayón', stock: 60, minStock: 15, unit: 'conos' },
     { id: 'INV-06', item: 'Rollo Lona Front 13oz', stock: 12, minStock: 3, unit: 'rollos' }
-]);
+];
 
+initJsonFile(PRODUCTS_FILE, DEFAULT_PRODUCTS);
+initJsonFile(INVENTORY_FILE, DEFAULT_INVENTORY);
 initJsonFile(QUOTES_FILE, []);
 
 // Servir archivos estáticos de /admin
@@ -2334,28 +2332,13 @@ app.post('/api/admin/logout', (req, res) => {
 
 /**
  * 5D. LISTADO DE PEDIDOS (GET /api/orders)
- * Protegido: Exige sesión válida. Si es Administrador devuelve todos los pedidos desde Supabase;
- * si es Cliente autenticado devuelve únicamente sus propios pedidos.
+ * Protegido con requireAdmin: Exige sesión válida con rol exclusivo de Administrador
+ * y devuelve todos los pedidos desde public.orders en Supabase.
  */
-app.get('/api/orders', requireAuth, async (req, res) => {
+app.get('/api/orders', requireAdmin, async (req, res) => {
     try {
         const allOrders = await listOrdersFromStore();
-
-        if (req.authUser.role === 'Administrador') {
-            return res.status(200).json(allOrders);
-        }
-
-        if (req.authUser.role === 'Cliente') {
-            const clientEmail = String(req.authUser.email || '').toLowerCase();
-            return res.status(200).json(
-                allOrders.filter(o => String(o.customer_email || o.user?.email || '').toLowerCase() === clientEmail)
-            );
-        }
-
-        return res.status(403).json({
-            success: false,
-            error: 'Se requiere rol de Administrador para consultar el listado general de pedidos.'
-        });
+        return res.status(200).json(allOrders);
     } catch (error) {
         console.error('Error en GET /api/orders:', error);
         return res.status(500).json({
@@ -2451,10 +2434,10 @@ app.patch('/api/orders/:id/status', requireAdmin, async (req, res) => {
 });
 
 // CRUD de Productos y Servicios (Lectura pública para tienda; escritura protegida para Administrador)
-app.get('/api/products', (req, res) => res.json(readJsonArray(PRODUCTS_FILE, [])));
+app.get('/api/products', (req, res) => res.json(readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS)));
 
 app.post('/api/products', requireAdmin, (req, res) => {
-    const products = readJsonArray(PRODUCTS_FILE, []);
+    const products = readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS);
     const { name, category, price, description, model3d } = req.body;
     if (!name || !category || !price) return res.status(400).json({ error: 'Faltan campos obligatorios' });
     const newProduct = {
@@ -2471,7 +2454,7 @@ app.post('/api/products', requireAdmin, (req, res) => {
 });
 
 app.put('/api/products/:id', requireAdmin, (req, res) => {
-    const products = readJsonArray(PRODUCTS_FILE, []);
+    const products = readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS);
     const idx = products.findIndex(p => p.id === req.params.id);
     if (idx === -1) return res.status(404).json({ error: 'Producto no encontrado' });
     products[idx] = { ...products[idx], ...req.body, price: Number(req.body.price ?? products[idx].price) };
@@ -2480,16 +2463,16 @@ app.put('/api/products/:id', requireAdmin, (req, res) => {
 });
 
 app.delete('/api/products/:id', requireAdmin, (req, res) => {
-    const products = readJsonArray(PRODUCTS_FILE, []).filter(p => p.id !== req.params.id);
+    const products = readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS).filter(p => p.id !== req.params.id);
     writeJsonArray(PRODUCTS_FILE, products);
     res.json({ success: true });
 });
 
 // Inventario (Protegido para Administrador)
-app.get('/api/inventory', requireAdmin, (req, res) => res.json(readJsonArray(INVENTORY_FILE, [])));
+app.get('/api/inventory', requireAdmin, (req, res) => res.json(readJsonArray(INVENTORY_FILE, DEFAULT_INVENTORY)));
 
 app.patch('/api/inventory/:id', requireAdmin, (req, res) => {
-    const inv = readJsonArray(INVENTORY_FILE, []);
+    const inv = readJsonArray(INVENTORY_FILE, DEFAULT_INVENTORY);
     const idx = inv.findIndex(i => i.id === req.params.id);
     if (idx === -1) return res.status(404).json({ error: 'Insumo no encontrado' });
     inv[idx].stock = Number(req.body.stock);
