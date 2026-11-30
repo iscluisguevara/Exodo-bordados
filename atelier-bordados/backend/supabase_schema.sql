@@ -7,19 +7,25 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 -- 1. TABLA DE USUARIOS (Clientes, Personal y Administrador)
 CREATE TABLE IF NOT EXISTS public.users (
-    id VARCHAR(64) PRIMARY KEY,
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name VARCHAR(150) NOT NULL,
-    email VARCHAR(255) UNIQUE NOT NULL,
-    password_hash TEXT,
-    role VARCHAR(50) NOT NULL DEFAULT 'cliente'
+    full_name TEXT NULL,
+    email TEXT UNIQUE NOT NULL,
+    password_hash TEXT NULL,
+    role TEXT NOT NULL DEFAULT 'cliente'
         CHECK (role IN ('Administrador', 'Diseñador', 'Producción', 'Ventas', 'Cliente', 'cliente')),
+    provider VARCHAR(50) NOT NULL DEFAULT 'local',
     auth_provider VARCHAR(50) NOT NULL DEFAULT 'local'
         CHECK (auth_provider IN ('local', 'google')),
-    google_id VARCHAR(255) UNIQUE NULL,
+    google_id TEXT UNIQUE NULL,
+    avatar_url TEXT NULL,
     google_oauth_disabled BOOLEAN NOT NULL DEFAULT FALSE,
+    billing_name TEXT NULL,
+    rfc TEXT NULL,
     billing_razon_social VARCHAR(255) NULL,
     billing_rfc VARCHAR(20) NULL,
     billing_email VARCHAR(255) NULL,
+    billing_address TEXT NULL,
     billing_fiscal_address TEXT NULL,
     billing_postal_code VARCHAR(15) NULL,
     billing JSONB DEFAULT NULL,
@@ -113,21 +119,23 @@ ON CONFLICT (code) DO UPDATE SET
 -- Nota de seguridad: La contraseña se almacena exclusivamente como hash criptográfico (scrypt 64-byte)
 -- con google_id = NULL, auth_provider = 'local' y google_oauth_disabled = TRUE.
 INSERT INTO public.users (
-    id,
     name,
+    full_name,
     email,
     password_hash,
     role,
+    provider,
     auth_provider,
     google_id,
     google_oauth_disabled,
     billing
 ) VALUES (
-    'USR-ADMIN-SUP-01',
+    'Administrador General Éxodo',
     'Administrador General Éxodo',
     'Admin1Sup@exodoadmin1.com',
     'e8a4f2c91b7d3056a9c2e4f180b3d7a5:cca5076d361c7b272ec55d2215601cf36f84a64fbcc12f332b52ef488f3cad10e3074cda2bb4702aa76ec91c16a376602fd681fe1c22e296c746e285b09d1d79',
     'Administrador',
+    'local',
     'local',
     NULL,
     TRUE,
@@ -136,6 +144,7 @@ INSERT INTO public.users (
 ON CONFLICT (email) DO UPDATE SET
     password_hash = EXCLUDED.password_hash,
     role = 'Administrador',
+    provider = 'local',
     auth_provider = 'local',
     google_id = NULL,
     google_oauth_disabled = TRUE,

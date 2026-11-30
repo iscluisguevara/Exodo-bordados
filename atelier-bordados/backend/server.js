@@ -111,9 +111,7 @@ const dbPool = IS_SUPABASE_CONFIGURED
           ssl: { rejectUnauthorized: false },
           max: Number(process.env.PG_POOL_MAX) || (IS_SERVERLESS ? 3 : 10),
           idleTimeoutMillis: 30000,
-          connectionTimeoutMillis: 8000,
-          query_timeout: 10000,
-          statement_timeout: 10000
+          connectionTimeoutMillis: 15000
       })
     : null;
 
@@ -335,15 +333,26 @@ function clearAdminSessionCookie(res) {
 }
 
 function sanitizeUser(user) {
+    const provider = user.provider || user.authProvider || user.auth_provider || 'local';
     return {
         id: user.id,
-        name: user.name,
+        name: user.name || user.full_name || 'Cliente',
         email: user.email,
         role: user.role || DEFAULT_PUBLIC_ROLE,
-        authProvider: user.authProvider || user.auth_provider || 'local',
+        provider,
+        authProvider: provider,
+        avatarUrl: user.avatarUrl || user.avatar_url || user.picture || null,
         billing: user.billing || null,
         createdAt: user.createdAt || user.created_at
     };
+}
+
+function ensureValidUuid(candidateId) {
+    const str = String(candidateId || '').trim();
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str)) {
+        return str.toLowerCase();
+    }
+    return crypto.randomUUID();
 }
 
 function normalizeBilling(billing) {
@@ -509,15 +518,16 @@ function mapCouponRowToRecord(row) {
 // CAPA DE PERSISTENCIA: SUPABASE POSTGRESQL (users, coupons, orders)
 // ============================================================================
 function ensureLocalAdminAccount() {
-    if (IS_SERVERLESS || !ADMIN_EMAIL || !ADMIN_PASSWORD_HASH) return;
+    if (IS_SERVERLESS || IS_SUPABASE_CONFIGURED || !ADMIN_EMAIL || !ADMIN_PASSWORD_HASH) return;
     const users = readJsonArray(USERS_FILE, []);
     const idx = users.findIndex(u => String(u.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase());
     const adminRecord = {
-        id: 'USR-ADMIN-SUP-01',
+        id: idx !== -1 && users[idx].id ? ensureValidUuid(users[idx].id) : crypto.randomUUID(),
         name: 'Administrador General Éxodo',
         email: ADMIN_EMAIL,
         passwordHash: ADMIN_PASSWORD_HASH,
         role: 'Administrador',
+        provider: 'local',
         authProvider: 'local',
         googleId: null,
         googleOauthDisabled: true,
@@ -538,92 +548,11 @@ async function ensureSupabaseDatabaseAndAdmin() {
     ensureLocalAdminAccount();
     if (!dbPool) return;
     try {
-        await dbPool.query(`
-            CREATE TABLE IF NOT EXISTS public.users (
-                id VARCHAR(64) PRIMARY KEY,
-                name VARCHAR(150) NOT NULL,
-                email VARCHAR(255) UNIQUE NOT NULL,
-                password_hash TEXT,
-                role VARCHAR(50) NOT NULL DEFAULT 'cliente',
-                auth_provider VARCHAR(50) NOT NULL DEFAULT 'local',
-                google_id VARCHAR(255) UNIQUE NULL,
-                google_oauth_disabled BOOLEAN NOT NULL DEFAULT FALSE,
-                billing_razon_social VARCHAR(255) NULL,
-                billing_rfc VARCHAR(20) NULL,
-                billing_email VARCHAR(255) NULL,
-                billing_fiscal_address TEXT NULL,
-                billing_postal_code VARCHAR(15) NULL,
-                billing JSONB DEFAULT NULL,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            );
-        `);
-
-        // Asegurar compatibilidad del constraint de rol para aceptar 'cliente' en tablas existentes
-        await dbPool.query(`
-            ALTER TABLE public.users DROP CONSTRAINT IF EXISTS users_role_check;
-        `).catch(() => {});
-
-        await dbPool.query(`
-            CREATE TABLE IF NOT EXISTS public.coupons (
-                code VARCHAR(50) PRIMARY KEY,
-                discount_type VARCHAR(20) NOT NULL DEFAULT 'percentage',
-                discount_value NUMERIC(12, 2) NOT NULL DEFAULT 0,
-                min_subtotal NUMERIC(12, 2) NOT NULL DEFAULT 0,
-                active BOOLEAN NOT NULL DEFAULT TRUE,
-                expires_at TIMESTAMPTZ DEFAULT '2027-12-31T23:59:59.000Z',
-                description TEXT DEFAULT '',
-                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            );
-        `);
-
-        await dbPool.query(`
-            CREATE TABLE IF NOT EXISTS public.orders (
-                id BIGSERIAL PRIMARY KEY,
-                folio VARCHAR(32) UNIQUE NOT NULL,
-                customer_name VARCHAR(150) NOT NULL,
-                customer_email VARCHAR(255) NOT NULL,
-                customer_role VARCHAR(50) NOT NULL DEFAULT 'Cliente',
-                billing JSONB DEFAULT NULL,
-                items JSONB NOT NULL DEFAULT '[]'::jsonb,
-                subtotal NUMERIC(12, 2) NOT NULL DEFAULT 0,
-                discount NUMERIC(12, 2) NOT NULL DEFAULT 0,
-                tax NUMERIC(12, 2) NOT NULL DEFAULT 0,
-                total NUMERIC(12, 2) NOT NULL DEFAULT 0,
-                coupon_code VARCHAR(50) DEFAULT NULL,
-                payment_method VARCHAR(50) NOT NULL DEFAULT 'branch',
-                payment_status VARCHAR(80) NOT NULL DEFAULT 'pending',
-                payment_details JSONB DEFAULT NULL,
-                production_stage VARCHAR(60) NOT NULL DEFAULT 'Cotización',
-                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            );
-        `);
-
-        for (const c of DEFAULT_COUPONS) {
-            await dbPool.query(
-                `INSERT INTO public.coupons (
-                    code, discount_type, discount_value, min_subtotal, active, expires_at, description
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7)
-                ON CONFLICT (code) DO NOTHING`,
-                [
-                    c.code,
-                    c.discount_type || c.type,
-                    c.discount_value ?? c.value,
-                    c.min_subtotal ?? c.minSubtotal ?? 0,
-                    Boolean(c.active),
-                    c.expires_at || c.expiresAt,
-                    c.description || ''
-                ]
-            );
-        }
-
         if (ADMIN_EMAIL && ADMIN_PASSWORD_HASH) {
             await dbPool.query(
                 `INSERT INTO public.users (
-                    id, name, email, password_hash, role, auth_provider, google_id, google_oauth_disabled, billing
-                ) VALUES ($1, $2, $3, $4, 'Administrador', 'local', NULL, TRUE, NULL)
+                    id, name, full_name, email, password_hash, role, auth_provider, google_id, google_oauth_disabled, billing
+                ) VALUES ($1, $2, $2, $3, $4, 'Administrador', 'local', NULL, TRUE, NULL)
                 ON CONFLICT (email) DO UPDATE SET
                     password_hash = EXCLUDED.password_hash,
                     role = 'Administrador',
@@ -631,67 +560,70 @@ async function ensureSupabaseDatabaseAndAdmin() {
                     google_id = NULL,
                     google_oauth_disabled = TRUE,
                     updated_at = NOW()`,
-                ['USR-ADMIN-SUP-01', 'Administrador General Éxodo', ADMIN_EMAIL, ADMIN_PASSWORD_HASH]
+                [crypto.randomUUID(), 'Administrador General Éxodo', ADMIN_EMAIL, ADMIN_PASSWORD_HASH]
             );
         }
-        console.log('[Supabase PostgreSQL] Conexión verificada, tablas (users, coupons, orders) y Administrador asegurados.');
+        console.log('[Supabase PostgreSQL] Conexión verificada y cuenta Administrador asegurada.');
     } catch (err) {
-        console.error('[Supabase PostgreSQL] Error al inicializar esquema:', err.message);
-        throw err;
+        console.error('[Supabase PostgreSQL] Aviso al verificar cuenta Administrador inicial:', err.message);
     }
 }
 
 function ensureDbReady() {
-    if (!dbPool) return Promise.resolve();
-    if (!dbInitPromise) {
-        dbInitPromise = ensureSupabaseDatabaseAndAdmin().catch((err) => {
-            dbInitPromise = null;
-            console.error('[Supabase PostgreSQL] Fallo en inicialización diferida:', err.message);
-        });
-    }
-    return dbInitPromise;
+    return Promise.resolve();
 }
 
-ensureDbReady();
+if (require.main === module && dbPool) {
+    ensureSupabaseDatabaseAndAdmin().catch(() => {});
+}
+
+function mapUserRowFromDb(r) {
+    if (!r) return null;
+    const provider = r.provider || r.auth_provider || 'local';
+    return {
+        id: r.id,
+        name: r.name || r.full_name || 'Cliente',
+        fullName: r.full_name || r.name || 'Cliente',
+        email: r.email,
+        passwordHash: r.password_hash || null,
+        role: r.role || DEFAULT_PUBLIC_ROLE,
+        provider,
+        authProvider: provider,
+        googleId: r.google_id || null,
+        avatarUrl: r.avatar_url || null,
+        googleOauthDisabled: Boolean(r.google_oauth_disabled),
+        billing: r.billing || null,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at
+    };
+}
 
 async function findUserByEmail(email) {
-    const cleanEmail = String(email || '').trim();
+    const cleanEmail = String(email || '').trim().toLowerCase();
     if (!cleanEmail) return null;
 
-    if (dbPool) {
+    if (IS_SUPABASE_CONFIGURED && dbPool) {
         try {
-            await ensureDbReady();
             const { rows } = await dbPool.query(
                 'SELECT * FROM public.users WHERE LOWER(email) = LOWER($1) LIMIT 1',
                 [cleanEmail]
             );
-            if (rows.length > 0) {
-                const r = rows[0];
-                return {
-                    id: r.id,
-                    name: r.name,
-                    email: r.email,
-                    passwordHash: r.password_hash,
-                    role: r.role,
-                    authProvider: r.auth_provider || 'local',
-                    googleId: r.google_id || null,
-                    googleOauthDisabled: Boolean(r.google_oauth_disabled),
-                    billing: r.billing || null,
-                    createdAt: r.created_at
-                };
-            }
+            return rows.length > 0 ? mapUserRowFromDb(rows[0]) : null;
         } catch (err) {
-            console.error('[Supabase findUserByEmail Error]:', err.message);
+            console.error('[Supabase Auth Error] Error consultando usuario en public.users:', err);
+            throw err;
         }
     }
 
-    if (ADMIN_EMAIL && ADMIN_PASSWORD_HASH && cleanEmail.toLowerCase() === ADMIN_EMAIL.toLowerCase()) {
+    // Fallback local únicamente cuando Supabase NO está configurado (entorno offline sin DATABASE_URL)
+    if (ADMIN_EMAIL && ADMIN_PASSWORD_HASH && cleanEmail === ADMIN_EMAIL.toLowerCase()) {
         return {
-            id: 'USR-ADMIN-SUP-01',
+            id: '6b77fe9b-c3ae-4cf8-aa95-294f878c1afe',
             name: 'Administrador General Éxodo',
             email: ADMIN_EMAIL,
             passwordHash: ADMIN_PASSWORD_HASH,
             role: 'Administrador',
+            provider: 'local',
             authProvider: 'local',
             googleId: null,
             googleOauthDisabled: true,
@@ -700,62 +632,122 @@ async function findUserByEmail(email) {
     }
 
     const users = readJsonArray(USERS_FILE, []);
-    return users.find(u => String(u.email || '').toLowerCase() === cleanEmail.toLowerCase()) || null;
+    return users.find(u => String(u.email || '').toLowerCase() === cleanEmail) || null;
 }
 
 async function saveOrUpdateUser(userObj) {
     const billing = normalizeBilling(userObj.billing);
-    if (dbPool) {
+    const resolvedId = ensureValidUuid(userObj.id);
+    const resolvedName = String(userObj.name || userObj.fullName || 'Cliente').trim();
+    const resolvedEmail = String(userObj.email || '').trim().toLowerCase();
+    const resolvedRole = userObj.role === 'Administrador' ? 'Administrador' : (userObj.role || DEFAULT_PUBLIC_ROLE);
+    const resolvedProvider = userObj.provider || userObj.authProvider || 'local';
+    const resolvedAvatar = userObj.avatarUrl || userObj.picture || null;
+
+    if (IS_SUPABASE_CONFIGURED && dbPool) {
         try {
-            await ensureDbReady();
-            await dbPool.query(
+            const { rows } = await dbPool.query(
                 `INSERT INTO public.users (
-                    id, name, email, password_hash, role, auth_provider, google_id, google_oauth_disabled,
-                    billing_razon_social, billing_rfc, billing_email, billing_fiscal_address, billing_postal_code, billing
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                    id,
+                    name,
+                    full_name,
+                    email,
+                    password_hash,
+                    role,
+                    auth_provider,
+                    google_id,
+                    google_oauth_disabled,
+                    billing_name,
+                    rfc,
+                    billing_razon_social,
+                    billing_rfc,
+                    billing_email,
+                    billing_address,
+                    billing_fiscal_address,
+                    billing_postal_code,
+                    billing,
+                    created_at,
+                    updated_at
+                ) VALUES (
+                    $1, $2, $3, $4, $5, $6, $7, $8, $9,
+                    $10, $11, $12, $13, $14, $15, $16, $17, $18,
+                    NOW(), NOW()
+                )
                 ON CONFLICT (email) DO UPDATE SET
                     name = EXCLUDED.name,
+                    full_name = EXCLUDED.full_name,
+                    password_hash = COALESCE(public.users.password_hash, EXCLUDED.password_hash),
+                    auth_provider = COALESCE(public.users.auth_provider, EXCLUDED.auth_provider),
                     google_id = COALESCE(public.users.google_id, EXCLUDED.google_id),
+                    billing_name = COALESCE(EXCLUDED.billing_name, public.users.billing_name),
+                    rfc = COALESCE(EXCLUDED.rfc, public.users.rfc),
                     billing_razon_social = COALESCE(EXCLUDED.billing_razon_social, public.users.billing_razon_social),
                     billing_rfc = COALESCE(EXCLUDED.billing_rfc, public.users.billing_rfc),
                     billing_email = COALESCE(EXCLUDED.billing_email, public.users.billing_email),
+                    billing_address = COALESCE(EXCLUDED.billing_address, public.users.billing_address),
                     billing_fiscal_address = COALESCE(EXCLUDED.billing_fiscal_address, public.users.billing_fiscal_address),
                     billing_postal_code = COALESCE(EXCLUDED.billing_postal_code, public.users.billing_postal_code),
                     billing = COALESCE(EXCLUDED.billing, public.users.billing),
-                    updated_at = NOW()`,
+                    updated_at = NOW()
+                RETURNING *`,
                 [
-                    userObj.id,
-                    userObj.name,
-                    userObj.email,
+                    resolvedId,
+                    resolvedName,
+                    resolvedName,
+                    resolvedEmail,
                     userObj.passwordHash || null,
-                    userObj.role || DEFAULT_PUBLIC_ROLE,
-                    userObj.authProvider || 'local',
+                    resolvedRole,
+                    resolvedProvider,
                     userObj.googleId || null,
                     Boolean(userObj.googleOauthDisabled),
                     billing ? billing.razonSocial : null,
                     billing ? billing.rfc : null,
+                    billing ? billing.razonSocial : null,
+                    billing ? billing.rfc : null,
                     billing ? billing.billingEmail : null,
+                    billing ? billing.fiscalAddress : null,
                     billing ? billing.fiscalAddress : null,
                     billing ? billing.postalCode : null,
                     billing ? JSON.stringify(billing) : null
                 ]
             );
-            if (IS_SERVERLESS) return;
+
+            if (!rows || rows.length === 0) {
+                throw new Error('Supabase no devolvió el registro del usuario tras el INSERT/UPSERT.');
+            }
+
+            return mapUserRowFromDb(rows[0]);
         } catch (err) {
-            console.error('[Supabase saveOrUpdateUser Error]:', err.message);
+            console.error('[Supabase Auth Error] Falló la persistencia en public.users:', err);
+            throw err;
         }
     }
 
+    // Fallback local únicamente si DATABASE_URL no está configurada
+    const recordToSave = {
+        ...userObj,
+        id: resolvedId,
+        name: resolvedName,
+        email: resolvedEmail,
+        role: resolvedRole,
+        provider: resolvedProvider,
+        authProvider: resolvedProvider,
+        avatarUrl: resolvedAvatar,
+        billing
+    };
+
     if (!IS_SERVERLESS) {
         const users = readJsonArray(USERS_FILE, []);
-        const idx = users.findIndex(u => String(u.email || '').toLowerCase() === String(userObj.email || '').toLowerCase());
+        const idx = users.findIndex(u => String(u.email || '').toLowerCase() === resolvedEmail);
         if (idx === -1) {
-            users.push({ ...userObj, billing });
+            users.push(recordToSave);
         } else {
-            users[idx] = { ...users[idx], ...userObj, billing };
+            users[idx] = { ...users[idx], ...recordToSave };
         }
         writeJsonArray(USERS_FILE, users);
     }
+
+    return recordToSave;
 }
 
 async function generateUniqueOrderFolio() {
@@ -1307,23 +1299,24 @@ app.post('/api/auth/register', async (req, res) => {
             });
         }
 
-        // Todo registro público recibe siempre el rol 'cliente' por defecto
+        // Todo registro público recibe siempre un UUID válido y el rol 'cliente' por defecto
         const newUser = {
-            id: `USR-${Date.now().toString(36).toUpperCase()}`,
+            id: crypto.randomUUID(),
             name: String(name).trim(),
             email: normalizedEmail,
             passwordHash: hashPassword(String(password)),
             role: DEFAULT_PUBLIC_ROLE,
+            provider: 'local',
             authProvider: 'local',
             googleId: null,
+            avatarUrl: null,
             googleOauthDisabled: false,
             billing: normalizeBilling(billing),
             createdAt: new Date().toISOString()
         };
 
-        await saveOrUpdateUser(newUser);
-
-        const safeUser = sanitizeUser(newUser);
+        const persistedUser = await saveOrUpdateUser(newUser);
+        const safeUser = sanitizeUser(persistedUser);
         const token = createSessionToken(safeUser);
 
         return res.status(201).json({
@@ -1333,10 +1326,11 @@ app.post('/api/auth/register', async (req, res) => {
             user: safeUser
         });
     } catch (error) {
-        console.error('Error en /api/auth/register:', error);
+        console.error('[Supabase Auth Error] Error en POST /api/auth/register:', error);
         return res.status(500).json({
             success: false,
-            error: 'Error interno al registrar el usuario.'
+            error: 'No se pudo registrar el usuario en la base de datos (Supabase).',
+            details: error.message
         });
     }
 });
@@ -1374,10 +1368,11 @@ app.post('/api/auth/login', async (req, res) => {
             user: safeUser
         });
     } catch (error) {
-        console.error('Error en /api/auth/login:', error);
+        console.error('[Supabase Auth Error] Error en POST /api/auth/login:', error);
         return res.status(500).json({
             success: false,
-            error: 'Error interno al iniciar sesión.'
+            error: 'Error al consultar las credenciales en la base de datos (Supabase).',
+            details: error.message
         });
     }
 });
@@ -1389,12 +1384,13 @@ app.post('/api/auth/login', async (req, res) => {
  */
 app.post('/api/auth/google', async (req, res) => {
     try {
-        const { credential, googleJwt, email, billing } = req.body || {};
-        const idToken = credential || googleJwt;
+        const { credential, idToken: rawIdToken, googleJwt, email, billing } = req.body || {};
+        const idToken = credential || rawIdToken || googleJwt;
 
         // Bloquear de inmediato cualquier intento que incluya el correo reservado de Administrador
         if (email && isReservedAdminEmail(email)) {
             return res.status(403).json({
+                success: false,
                 verified: false,
                 error: 'La cuenta de Administrador está aislada y no permite inicio de sesión mediante Google OAuth.'
             });
@@ -1402,6 +1398,7 @@ app.post('/api/auth/google', async (req, res) => {
 
         if (!idToken) {
             return res.status(400).json({
+                success: false,
                 verified: false,
                 error: 'No se recibió el ID Token de Google (credential).'
             });
@@ -1413,19 +1410,32 @@ app.post('/api/auth/google', async (req, res) => {
 
         if (isPlaceholderClientId) {
             return res.status(503).json({
+                success: false,
                 verified: false,
                 error: 'Google OAuth 2.0 no está configurado en el servidor (configura GOOGLE_CLIENT_ID en las variables de entorno).'
             });
         }
 
-        const ticket = await googleClient.verifyIdToken({
-            idToken: String(idToken),
-            audience: GOOGLE_CLIENT_ID
-        });
-        const payload = ticket.getPayload();
+        let payload = null;
+        try {
+            const ticket = await googleClient.verifyIdToken({
+                idToken: String(idToken),
+                audience: GOOGLE_CLIENT_ID
+            });
+            payload = ticket.getPayload();
+        } catch (tokenErr) {
+            console.error('[Google OAuth Error] Token inválido o expirado:', tokenErr.message);
+            return res.status(401).json({
+                success: false,
+                verified: false,
+                error: 'Token de Google inválido o expirado.',
+                details: tokenErr.message
+            });
+        }
 
         if (!payload || !payload.email) {
             return res.status(401).json({
+                success: false,
                 verified: false,
                 error: 'El token de Google no contiene un correo electrónico verificado.'
             });
@@ -1439,6 +1449,7 @@ app.post('/api/auth/google', async (req, res) => {
         // REGLA CRÍTICA: Bloquear cualquier intento de usar Google OAuth con la cuenta de Administrador
         if (isReservedAdminEmail(resolvedEmail)) {
             return res.status(403).json({
+                success: false,
                 verified: false,
                 error: 'La cuenta de Administrador está aislada y no permite inicio de sesión mediante Google OAuth.'
             });
@@ -1447,6 +1458,7 @@ app.post('/api/auth/google', async (req, res) => {
         let existingUser = await findUserByEmail(resolvedEmail);
         if (existingUser && (existingUser.role === 'Administrador' || existingUser.googleOauthDisabled)) {
             return res.status(403).json({
+                success: false,
                 verified: false,
                 error: 'Esta cuenta tiene deshabilitado el acceso con Google OAuth.'
             });
@@ -1456,13 +1468,15 @@ app.post('/api/auth/google', async (req, res) => {
 
         if (!existingUser) {
             existingUser = {
-                id: `USR-${Date.now().toString(36).toUpperCase()}`,
+                id: crypto.randomUUID(),
                 name: resolvedName,
                 email: resolvedEmail,
                 passwordHash: null,
                 role: DEFAULT_PUBLIC_ROLE,
+                provider: 'google',
                 authProvider: 'google',
                 googleId: sub || `google_${Date.now()}`,
+                avatarUrl: picture,
                 googleOauthDisabled: false,
                 billing: normalizedBilling,
                 createdAt: new Date().toISOString()
@@ -1470,15 +1484,16 @@ app.post('/api/auth/google', async (req, res) => {
         } else {
             existingUser.name = existingUser.name || resolvedName;
             existingUser.googleId = existingUser.googleId || sub;
+            existingUser.avatarUrl = picture || existingUser.avatarUrl || null;
             if (normalizedBilling) {
                 existingUser.billing = normalizedBilling;
             }
         }
 
-        await saveOrUpdateUser(existingUser);
+        const persistedUser = await saveOrUpdateUser(existingUser);
 
         const safeUser = {
-            ...sanitizeUser(existingUser),
+            ...sanitizeUser(persistedUser),
             picture,
             sub
         };
@@ -1492,10 +1507,11 @@ app.post('/api/auth/google', async (req, res) => {
             user: safeUser
         });
     } catch (error) {
-        console.error('Error al verificar token de Google:', error.message);
-        return res.status(401).json({
+        console.error('[Supabase Auth Error] Error en POST /api/auth/google:', error);
+        return res.status(500).json({
+            success: false,
             verified: false,
-            error: 'Token de Google inválido o expirado.',
+            error: 'No se pudo guardar o verificar el usuario de Google en Supabase.',
             details: error.message
         });
     }
@@ -1505,11 +1521,16 @@ app.post('/api/auth/google', async (req, res) => {
  * 2D. PERFIL DEL USUARIO AUTENTICADO (No permite auto-modificación de rol)
  */
 app.get('/api/users/me', requireAuth, async (req, res) => {
-    const user = await findUserByEmail(req.authUser.email);
-    if (!user) {
-        return res.status(404).json({ success: false, error: 'Usuario no encontrado.' });
+    try {
+        const user = await findUserByEmail(req.authUser.email);
+        if (!user) {
+            return res.status(404).json({ success: false, error: 'Usuario no encontrado.' });
+        }
+        return res.status(200).json({ success: true, user: sanitizeUser(user) });
+    } catch (error) {
+        console.error('[Supabase Auth Error] Error en GET /api/users/me:', error);
+        return res.status(500).json({ success: false, error: 'Error al consultar el perfil en Supabase.' });
     }
-    return res.status(200).json({ success: true, user: sanitizeUser(user) });
 });
 
 app.put('/api/users/me', requireAuth, async (req, res) => {
@@ -1528,8 +1549,8 @@ app.put('/api/users/me', requireAuth, async (req, res) => {
             user.billing = normalizeBilling(billing);
         }
 
-        await saveOrUpdateUser(user);
-        const safeUser = sanitizeUser(user);
+        const persistedUser = await saveOrUpdateUser(user);
+        const safeUser = sanitizeUser(persistedUser);
         const refreshedToken = createSessionToken(safeUser);
 
         return res.status(200).json({
@@ -1538,8 +1559,8 @@ app.put('/api/users/me', requireAuth, async (req, res) => {
             user: safeUser
         });
     } catch (error) {
-        console.error('Error actualizando perfil:', error);
-        return res.status(500).json({ success: false, error: 'No se pudo actualizar el perfil.' });
+        console.error('[Supabase Auth Error] Error actualizando perfil en PUT /api/users/me:', error);
+        return res.status(500).json({ success: false, error: 'No se pudo actualizar el perfil en Supabase.' });
     }
 });
 

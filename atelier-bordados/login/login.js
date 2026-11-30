@@ -501,20 +501,22 @@ async function authenticateWithGoogleBackend(authPayload) {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                credential: authPayload.credential
+                credential: authPayload.credential,
+                idToken: authPayload.credential
             })
         });
 
-        const data = await response.json();
-        if (response.ok && data.verified && data.user) {
-            sessionToken = data.token || null;
-            applyAuthenticatedSession({
-                ...data.user,
-                googleJwt: authPayload.credential
-            }, true);
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.verified || !data.user) {
+            showAuthError(data.error || 'No se pudo verificar ni guardar la cuenta de Google en la base de datos.');
             return;
         }
-        showAuthError(data.error || 'No se pudo verificar la sesión con Google.');
+
+        sessionToken = data.token || null;
+        applyAuthenticatedSession({
+            ...data.user,
+            googleJwt: authPayload.credential
+        }, true);
     } catch (_) {
         showAuthError('No se pudo conectar con el servidor para validar la sesión de Google.');
     }
@@ -549,15 +551,17 @@ function initAuthEvents() {
         showAuthError('');
         const email = document.getElementById('login-email').value.trim();
         const password = document.getElementById('login-password').value;
+        const submitBtn = document.getElementById('login-submit-btn');
 
+        if (submitBtn) submitBtn.disabled = true;
         try {
             const res = await fetch(getApiUrl('/api/auth/login'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ email, password })
             });
-            const data = await res.json();
-            if (!res.ok || !data.success) {
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.success || !data.user) {
                 showAuthError(data.error || 'Correo o contraseña incorrectos.');
                 return;
             }
@@ -565,32 +569,38 @@ function initAuthEvents() {
             applyAuthenticatedSession(data.user, true);
         } catch (_) {
             showAuthError('No se pudo conectar con el servidor. Verifica que el backend esté activo.');
+        } finally {
+            if (submitBtn) submitBtn.disabled = false;
         }
     });
 
-    // Submit: Registro de cliente (sin enviar parámetro role; el backend asigna 'cliente' por defecto)
+    // Submit: Registro de cliente (sin enviar parámetro role; el backend asigna 'cliente' por defecto en Supabase)
     document.getElementById('register-form').addEventListener('submit', async (e) => {
         e.preventDefault();
         showAuthError('');
         const name = document.getElementById('register-name').value.trim();
         const email = document.getElementById('register-email').value.trim();
         const password = document.getElementById('register-password').value;
+        const submitBtn = document.getElementById('register-submit-btn');
 
+        if (submitBtn) submitBtn.disabled = true;
         try {
             const res = await fetch(getApiUrl('/api/auth/register'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ name, email, password })
             });
-            const data = await res.json();
-            if (!res.ok || !data.success) {
-                showAuthError(data.error || 'No se pudo completar el registro.');
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.success || !data.user) {
+                showAuthError(data.error || 'No se pudo guardar la cuenta en la base de datos.');
                 return;
             }
             sessionToken = data.token;
             applyAuthenticatedSession(data.user, true);
         } catch (_) {
             showAuthError('No se pudo conectar con el servidor para registrar la cuenta.');
+        } finally {
+            if (submitBtn) submitBtn.disabled = false;
         }
     });
 
