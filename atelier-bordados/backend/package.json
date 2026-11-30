@@ -1,7 +1,7 @@
 {
   "name": "atelier-bordados-backend",
   "version": "1.2.0",
-  "description": "Backend API en Node.js + Express + PostgreSQL (Supabase) + Mercado Pago para Atelier Hilo / Éxodo Bordados",
+  "description": "Backend API en Node.js + Express + PostgreSQL (Supabase) + Mercado Pago para Exodo Bordados",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

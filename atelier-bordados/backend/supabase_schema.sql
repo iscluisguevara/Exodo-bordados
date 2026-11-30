@@ -1,5 +1,5 @@
 -- =============================================================================
--- ATELIER HILO / ÉXODO BORDADOS — Esquema PostgreSQL para Supabase
+-- EXODO BORDADOS — Esquema PostgreSQL para Supabase
 -- Ejecutar este script completo en el SQL Editor de Supabase
 -- =============================================================================
 

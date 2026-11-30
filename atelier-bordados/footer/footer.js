@@ -1,5 +1,5 @@
 /**
- * ATELIER HILO / ÉXODO BORDADOS — Gestor del Footer Legal, Redes Sociales y Derechos de Autor
+ * EXODO BORDADOS — Gestor del Footer Legal, Redes Sociales y Derechos de Autor
  *
  * INSTRUCCIONES PARA AGREGAR TUS ENLACES LEGALES DESPUÉS:
  * Solo pega la URL o ruta a tu PDF/página dentro del objeto LEGAL_LINKS_CONFIG de abajo
@@ -86,7 +86,7 @@ function buildFooterMarkup() {
 
             <!-- Columna 1: Dirección y Marca -->
             <div class="footer-col brand-col">
-                <div class="footer-logo">ATELIER HILO <span>× ÉXODO BORDADOS</span></div>
+                <div class="footer-logo">EXODO <span>BORDADOS</span></div>
                 <p class="footer-statement">
                     Taller especializado en sastrería personalizada, bordado industrial de alta precisión y estampado serigráfico / DTF asistido por Inteligencia Artificial.
                 </p>

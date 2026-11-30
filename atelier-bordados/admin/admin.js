@@ -1,5 +1,5 @@
 /**
- * EXODO / ATELIER HILO — Panel Gerencial y Gestión de Pedidos
+ * EXODO — Panel Gerencial y Gestión de Pedidos
  * Seguridad: Sin credenciales ni secretos en el cliente. Toda operación requiere sesión válida de Administrador.
  */
 

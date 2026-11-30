@@ -1,5 +1,5 @@
 /**
- * ATELIER HILO / ÉXODO BORDADOS — Backend API (Node.js + Express + Supabase PostgreSQL + Mercado Pago)
+ * EXODO BORDADOS — Backend API (Node.js + Express + Supabase PostgreSQL + Mercado Pago)
  * Preparado para desarrollo local, producción en AWS EC2 y despliegue serverless en Vercel
  */
 
@@ -1761,7 +1761,7 @@ app.post('/api/orders', async (req, res) => {
             simulated: true,
             to: user.email,
             billingCopyTo: normalizedBilling && normalizedBilling.billingEmail ? normalizedBilling.billingEmail : null,
-            subject: `Confirmación de Pedido ${folio} — Atelier Hilo × Éxodo Bordados`,
+            subject: `Confirmación de Pedido ${folio} — Exodo Bordados`,
             sentAt: new Date().toISOString(),
             preview: `Hola ${user.name}, recibimos tu orden ${folio} con ${processedItems.length} artículo(s) por un total de $${total.toLocaleString()} MXN.`
         };
@@ -2142,7 +2142,7 @@ app.post('/api/payments/confirm-return', async (req, res) => {
             simulated: true,
             to: finalOrder.customer_email,
             billingCopyTo: finalOrder.billing?.billingEmail || null,
-            subject: `Comprobante de Pedido ${finalOrder.folio} (${normalizedPaymentStatus.toUpperCase()}) — Atelier Hilo × Éxodo Bordados`,
+            subject: `Comprobante de Pedido ${finalOrder.folio} (${normalizedPaymentStatus.toUpperCase()}) — Exodo Bordados`,
             sentAt: new Date().toISOString()
         };
 
@@ -2560,7 +2560,7 @@ app.post('/api/quotes', (req, res) => {
 if (require.main === module) {
     app.listen(PORT, () => {
         console.log(`==================================================================`);
-        console.log(`  ATELIER HILO / ÉXODO BORDADOS — Backend Activo en Puerto ${PORT}`);
+        console.log(`  EXODO BORDADOS — Backend Activo en Puerto ${PORT}`);
         console.log(`  App URL:         ${APP_URL}`);
         console.log(`  Base de Datos:   ${IS_SUPABASE_CONFIGURED ? 'Supabase PostgreSQL (SSL)' : 'Local JSON Fallback (Configura DATABASE_URL en .env)'}`);
         console.log(`  Mercado Pago:    ${IS_MP_CONFIGURED ? 'SDK Oficial Activo' : 'Modo Sandbox Local (Configura MP_ACCESS_TOKEN en .env)'}`);

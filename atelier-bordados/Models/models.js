@@ -1,5 +1,5 @@
 /**
- * ATELIER HILO — Motor 3D PBR Optimizado (7 Prendas & Gorros) + Procesador Dual IA
+ * EXODO — Motor 3D PBR Optimizado (7 Prendas & Gorros) + Procesador Dual IA
  * Optimizaciones aplicadas:
  * 1. Carga bajo demanda (lazy load) de la prenda activa + precarga diferida en idle (requestIdleCallback).
  * 2. Caché en memoria de modelos 3D (garmentModelCache) y deduplicación de promesas en vuelo (garmentLoadPromises).
@@ -128,8 +128,7 @@ const orderState = {
     basePrice: 890,
     price: 890,
     fabricColor: '#1c1c1e',
-    fabricColorName: 'Textura Original 3D',
-    useOriginalTextureColor: true,
+    fabricColorName: 'Negro Ónix',
     technique: 'embroidery',
     techniqueName: 'Bordado 3D de Alta Precisión',
     logoX: 0.18,
@@ -143,27 +142,19 @@ const orderState = {
     rawLogoDataUrl: null
 };
 
-// Resolutor de rutas de texturas para cargar siempre los archivos reales en assets/models/textures*
-const TEXTURE_FOLDER_REMAP = [
-    { match: /textures\/(Lining_diffuse\.png|Shirt_specularGlossiness\.png|Shirt_normal\.png)$/i, folder: 'textures long shirt' },
-    { match: /textures\/(Polo_LV2_lambert1_baseColor\.jpeg|Polo_LV2_lambert1_metallicRoughness\.png|Polo_LV2_lambert1_normal\.png)$/i, folder: 'textures polo' },
-    { match: /textures\/(material_normal\.png|Baseball_Cap_baseColor\.png|Baseball_Cap_metallicRoughness\.png)$/i, folder: 'textures cap' }
-];
+// Interceptor de texturas externas: las prendas se renderizan en colores lisos de la paleta
+// conservando la geometría 3D real (.gltf/.bin) de ../assets/models/
+const dummy1px = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
 
 const globalModelManager = new THREE.LoadingManager();
 globalModelManager.setURLModifier((url) => {
-    let resolved = url;
-    // Si alguna ruta venía con /assets/models/ absoluta, convertirla a relativa ../assets/models/ para Live Server
-    if (resolved.startsWith('/assets/models/')) {
-        resolved = '..' + resolved;
+    if (/\.(png|jpe?g|webp)$/i.test(url)) {
+        return dummy1px;
     }
-    for (const rule of TEXTURE_FOLDER_REMAP) {
-        if (rule.match.test(resolved)) {
-            resolved = resolved.replace(/textures\//i, `${rule.folder}/`);
-            break;
-        }
+    if (url.startsWith('/assets/models/')) {
+        return '..' + url;
     }
-    return encodeURI(decodeURI(resolved));
+    return url;
 });
 
 const gltfLoader = new THREE.GLTFLoader(globalModelManager);
@@ -252,9 +243,12 @@ function restoreSavedStateIfAny() {
                 ? 'Bordado 3D de Alta Precisión'
                 : 'Estampado Serigráfico / DTF HD';
         }
-        // Siempre iniciar mostrando la textura original del modelo 3D de assets/models/textures*
-        orderState.useOriginalTextureColor = true;
-        orderState.fabricColorName = 'Textura Original 3D';
+        if (saved.fabricColor && saved.fabricColor !== 'original') {
+            orderState.fabricColor = saved.fabricColor;
+        }
+        if (saved.fabricColorName && saved.fabricColorName !== 'Textura Original 3D') {
+            orderState.fabricColorName = saved.fabricColorName;
+        }
         if (saved.rawLogoDataUrl) orderState.rawLogoDataUrl = saved.rawLogoDataUrl;
     } catch (e) {
         console.warn('No se pudo restaurar estado previo:', e);
@@ -722,7 +716,7 @@ function sampleDepthFromGrid(grid, wx, wy) {
 
 /**
  * Hornea un modelo GLTF en un grupo estático plano (eliminando los ~390 huesos de SkinnedMesh)
- * y CONSERVA sus materiales y texturas originales de assets/models/textures*.
+ * y aplica fabricMaterial de color liso para cambios de color de la paleta y wireframe instantáneos.
  */
 function normalizeAndBakeGltfScene(gltfScene, type) {
     const cfg = GLTF_GARMENT_CONFIG[type];
@@ -752,27 +746,6 @@ function normalizeAndBakeGltfScene(gltfScene, type) {
     const bakedGroup = new THREE.Group();
     bakedGroup.name = `garment_${type}`;
 
-    const spec = GARMENT_CATALOG[type] || GARMENT_CATALOG['long-shirt'];
-    const fallbackWeaveBump = getWeaveBumpTexture(spec.weave);
-
-    const prepareGltfMaterial = (mat) => {
-        if (!mat) return fabricMaterial;
-        mat.side = THREE.DoubleSide;
-        mat.wireframe = isWireframe;
-        if (!mat.userData) mat.userData = {};
-        if (!mat.userData.originalColor && mat.color) {
-            mat.userData.originalColor = mat.color.clone();
-        }
-        mat.userData.hasOriginalTexture = Boolean(mat.map || mat.normalMap || mat.roughnessMap || mat.metalnessMap);
-        // Si el modelo GLTF no trae texturas de imagen (ej. tshirt.gltf), aplicarle bump de trama textil
-        if (!mat.map && !mat.normalMap && !mat.bumpMap) {
-            mat.bumpMap = fallbackWeaveBump;
-            mat.bumpScale = 0.016;
-        }
-        mat.needsUpdate = true;
-        return mat;
-    };
-
     gltfScene.traverse((child) => {
         if (child.isMesh && child.geometry) {
             const bakedGeo = child.geometry.clone();
@@ -784,20 +757,18 @@ function normalizeAndBakeGltfScene(gltfScene, type) {
             bakedGeo.computeBoundingBox();
             bakedGeo.computeBoundingSphere();
 
-            let finalMaterial = fabricMaterial;
-            if (child.material) {
-                if (Array.isArray(child.material)) {
-                    finalMaterial = child.material.map(prepareGltfMaterial);
-                } else {
-                    finalMaterial = prepareGltfMaterial(child.material);
-                }
-            }
-
-            const mesh = new THREE.Mesh(bakedGeo, finalMaterial);
+            const mesh = new THREE.Mesh(bakedGeo, fabricMaterial);
             bakedGroup.add(mesh);
 
-            // Liberar únicamente la geometría temporal del loader (conservando materiales y texturas)
+            // Liberar geometría y materiales temporales del loader
             child.geometry.dispose();
+            if (child.material) {
+                if (Array.isArray(child.material)) {
+                    child.material.forEach(m => m && m.dispose && m.dispose());
+                } else if (child.material.dispose) {
+                    child.material.dispose();
+                }
+            }
         }
     });
 
@@ -966,31 +937,9 @@ function buildGarmentModel(type) {
 }
 
 function updateAllGarmentColors(hexColor) {
-    const isOriginalMode = !hexColor || hexColor === 'original' || orderState.useOriginalTextureColor;
-    const targetColor = new THREE.Color(isOriginalMode ? '#1c1c1e' : hexColor);
-
-    fabricMaterial.color.set(targetColor);
-    secondaryMaterial.color.set(targetColor).offsetHSL(0, 0, 0.025);
-
-    if (activeGarmentNode) {
-        activeGarmentNode.traverse((child) => {
-            if (!child.isMesh || !child.material) return;
-            const mats = Array.isArray(child.material) ? child.material : [child.material];
-            mats.forEach((mat) => {
-                if (!mat || mat === fabricMaterial || mat === secondaryMaterial || mat === buttonMaterial || mat === accentMetalMaterial || mat === innerNeckMaterial) {
-                    return;
-                }
-                if (mat.color) {
-                    if (isOriginalMode && mat.userData?.originalColor) {
-                        mat.color.copy(mat.userData.originalColor);
-                    } else if (!isOriginalMode) {
-                        mat.color.set(targetColor);
-                    }
-                    mat.needsUpdate = true;
-                }
-            });
-        });
-    }
+    const newColor = new THREE.Color(hexColor || '#1c1c1e');
+    fabricMaterial.color.set(newColor);
+    secondaryMaterial.color.set(newColor).offsetHSL(0, 0, 0.025);
 }
 
 /**
@@ -1777,17 +1726,6 @@ function initUIEvents() {
             orderState.logoY = spec.defaultPos.y;
             orderState.logoScale = spec.defaultPos.scale;
 
-            // Al cambiar a un modelo GLTF con texturas propias, mostrar su textura original 3D por defecto
-            if (GLTF_GARMENT_CONFIG[modelKey]) {
-                orderState.useOriginalTextureColor = true;
-                orderState.fabricColorName = 'Textura Original 3D';
-                document.querySelectorAll('.swatch').forEach(s => {
-                    s.classList.toggle('active', s.dataset.color === 'original');
-                });
-                const colorLabel = document.getElementById('fabric-color-name');
-                if (colorLabel) colorLabel.textContent = 'Textura Original 3D';
-            }
-
             document.getElementById('current-garment-label').textContent = `PRENDA: ${spec.name.toUpperCase()}`;
             document.getElementById('current-weave-label').textContent = `TEXTURA: ${spec.weaveLabel}`;
 
@@ -1806,23 +1744,19 @@ function initUIEvents() {
     });
 
     document.querySelectorAll('.swatch').forEach(swatch => {
+        swatch.classList.toggle('active', swatch.dataset.color === orderState.fabricColor);
+        if (swatch.dataset.color === orderState.fabricColor) {
+            document.getElementById('fabric-color-name').textContent = swatch.dataset.name;
+        }
         swatch.addEventListener('click', () => {
             document.querySelectorAll('.swatch').forEach(s => s.classList.remove('active'));
             swatch.classList.add('active');
 
-            const chosenColor = swatch.dataset.color;
-            if (chosenColor === 'original') {
-                orderState.useOriginalTextureColor = true;
-                orderState.fabricColor = '#1c1c1e';
-                orderState.fabricColorName = swatch.dataset.name || 'Textura Original 3D';
-            } else {
-                orderState.useOriginalTextureColor = false;
-                orderState.fabricColor = chosenColor;
-                orderState.fabricColorName = swatch.dataset.name;
-            }
+            orderState.fabricColor = swatch.dataset.color;
+            orderState.fabricColorName = swatch.dataset.name;
             document.getElementById('fabric-color-name').textContent = swatch.dataset.name;
 
-            updateAllGarmentColors(chosenColor);
+            updateAllGarmentColors(orderState.fabricColor);
         });
     });
 
@@ -1837,15 +1771,6 @@ function initUIEvents() {
         e.currentTarget.classList.toggle('active', isWireframe);
         fabricMaterial.wireframe = isWireframe;
         secondaryMaterial.wireframe = isWireframe;
-        if (activeGarmentNode) {
-            activeGarmentNode.traverse((child) => {
-                if (!child.isMesh || !child.material) return;
-                const mats = Array.isArray(child.material) ? child.material : [child.material];
-                mats.forEach(m => {
-                    if (m) m.wireframe = isWireframe;
-                });
-            });
-        }
     });
 
     document.getElementById('remove-bg-toggle').addEventListener('change', (e) => {

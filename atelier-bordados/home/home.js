@@ -1,5 +1,5 @@
 /**
- * ATELIER HILO — Home: Selector de Técnica (Bordado 3D vs Estampado HD) + Laboratorio Comparador IA
+ * EXODO — Home: Selector de Técnica (Bordado 3D vs Estampado HD) + Laboratorio Comparador IA
  * Sincroniza el estado con ../Models/models.html y ../login/login.html mediante localStorage.
  * Optimizaciones:
  * - Redimensionamiento automático de imágenes subidas (máx 512px) para evitar tirones de CPU/RAM.

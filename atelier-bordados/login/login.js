@@ -1,5 +1,5 @@
 /**
- * ATELIER HILO / ÉXODO BORDADOS
+ * EXODO BORDADOS
  * Módulo Checkout: Auth (Correo/Contraseña + Google OAuth), Roles (RF-15), Facturación (RF-03),
  * Carrito Múltiple (RF-06), Cupones (RF-13), Pagos Simulados (RF-08), Comprobante Imprimible y Notificaciones (RF-12/RF-16)
  */

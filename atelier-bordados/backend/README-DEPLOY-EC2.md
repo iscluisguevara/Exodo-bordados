@@ -1,4 +1,4 @@
-# ATELIER HILO / ÉXODO BORDADOS — Guía de Ejecución Local y Despliegue en AWS EC2
+# EXODO BORDADOS — Guía de Ejecución Local y Despliegue en AWS EC2
 
 ## 1. Ejecución en Desarrollo Local (VS Code)
 
