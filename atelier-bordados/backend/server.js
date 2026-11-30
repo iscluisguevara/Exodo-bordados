@@ -99,9 +99,14 @@ const IS_SUPABASE_CONFIGURED = Boolean(
     !RAW_DATABASE_URL.includes('[DB-PASSWORD]')
 );
 
+const normalizedDatabaseUrl = RAW_DATABASE_URL.replace(
+    /([?&])sslmode=[^&]*(&|$)/i,
+    (match, prefix, suffix) => (suffix ? prefix : '')
+);
+
 const dbPool = IS_SUPABASE_CONFIGURED
     ? new Pool({
-          connectionString: RAW_DATABASE_URL,
+          connectionString: normalizedDatabaseUrl,
           ssl: { rejectUnauthorized: false },
           max: Number(process.env.PG_POOL_MAX) || (IS_SERVERLESS ? 3 : 10),
           idleTimeoutMillis: 30000,
