@@ -70,8 +70,9 @@ const ADMIN_PASSWORD_HASH = String(process.env.ADMIN_PASSWORD_HASH || '').trim()
 const ADMIN_COOKIE_NAME = 'exodo_admin_token';
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 horas
 
-const VALID_ROLES = ['Administrador', 'Diseñador', 'Producción', 'Ventas', 'Cliente'];
-const NON_ADMIN_ROLES = ['Diseñador', 'Producción', 'Ventas', 'Cliente'];
+const VALID_ROLES = ['Administrador', 'Diseñador', 'Producción', 'Ventas', 'Cliente', 'cliente'];
+const NON_ADMIN_ROLES = ['Diseñador', 'Producción', 'Ventas', 'Cliente', 'cliente'];
+const DEFAULT_PUBLIC_ROLE = 'cliente';
 const VALID_PAYMENT_METHODS = ['mercadopago', 'card', 'transfer', 'paypal', 'branch'];
 
 // Etapas oficiales de producción para pedidos
@@ -338,7 +339,7 @@ function sanitizeUser(user) {
         id: user.id,
         name: user.name,
         email: user.email,
-        role: user.role || 'Cliente',
+        role: user.role || DEFAULT_PUBLIC_ROLE,
         authProvider: user.authProvider || user.auth_provider || 'local',
         billing: user.billing || null,
         createdAt: user.createdAt || user.created_at
@@ -543,7 +544,7 @@ async function ensureSupabaseDatabaseAndAdmin() {
                 name VARCHAR(150) NOT NULL,
                 email VARCHAR(255) UNIQUE NOT NULL,
                 password_hash TEXT,
-                role VARCHAR(50) NOT NULL DEFAULT 'Cliente',
+                role VARCHAR(50) NOT NULL DEFAULT 'cliente',
                 auth_provider VARCHAR(50) NOT NULL DEFAULT 'local',
                 google_id VARCHAR(255) UNIQUE NULL,
                 google_oauth_disabled BOOLEAN NOT NULL DEFAULT FALSE,
@@ -557,6 +558,11 @@ async function ensureSupabaseDatabaseAndAdmin() {
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             );
         `);
+
+        // Asegurar compatibilidad del constraint de rol para aceptar 'cliente' en tablas existentes
+        await dbPool.query(`
+            ALTER TABLE public.users DROP CONSTRAINT IF EXISTS users_role_check;
+        `).catch(() => {});
 
         await dbPool.query(`
             CREATE TABLE IF NOT EXISTS public.coupons (
@@ -709,20 +715,20 @@ async function saveOrUpdateUser(userObj) {
                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
                 ON CONFLICT (email) DO UPDATE SET
                     name = EXCLUDED.name,
-                    role = EXCLUDED.role,
-                    billing_razon_social = EXCLUDED.billing_razon_social,
-                    billing_rfc = EXCLUDED.billing_rfc,
-                    billing_email = EXCLUDED.billing_email,
-                    billing_fiscal_address = EXCLUDED.billing_fiscal_address,
-                    billing_postal_code = EXCLUDED.billing_postal_code,
-                    billing = EXCLUDED.billing,
+                    google_id = COALESCE(public.users.google_id, EXCLUDED.google_id),
+                    billing_razon_social = COALESCE(EXCLUDED.billing_razon_social, public.users.billing_razon_social),
+                    billing_rfc = COALESCE(EXCLUDED.billing_rfc, public.users.billing_rfc),
+                    billing_email = COALESCE(EXCLUDED.billing_email, public.users.billing_email),
+                    billing_fiscal_address = COALESCE(EXCLUDED.billing_fiscal_address, public.users.billing_fiscal_address),
+                    billing_postal_code = COALESCE(EXCLUDED.billing_postal_code, public.users.billing_postal_code),
+                    billing = COALESCE(EXCLUDED.billing, public.users.billing),
                     updated_at = NOW()`,
                 [
                     userObj.id,
                     userObj.name,
                     userObj.email,
                     userObj.passwordHash || null,
-                    userObj.role || 'Cliente',
+                    userObj.role || DEFAULT_PUBLIC_ROLE,
                     userObj.authProvider || 'local',
                     userObj.googleId || null,
                     Boolean(userObj.googleOauthDisabled),
@@ -1258,11 +1264,11 @@ app.get('/api/config/public', (req, res) => {
 });
 
 /**
- * 2A. REGISTRO DE CLIENTES / USUARIOS (Bloquea auto-asignación de rol Administrador)
+ * 2A. REGISTRO PÚBLICO DE CLIENTES (Ignora cualquier parámetro role y asigna siempre 'cliente')
  */
 app.post('/api/auth/register', async (req, res) => {
     try {
-        const { name, email, password, role, billing } = req.body || {};
+        const { name, email, password, billing } = req.body || {};
 
         if (!name || !email || !password) {
             return res.status(400).json({
@@ -1293,10 +1299,7 @@ app.post('/api/auth/register', async (req, res) => {
             });
         }
 
-        // Nunca permitir que un registro público otorgue el rol Administrador
-        const assignedRole = NON_ADMIN_ROLES.includes(role) ? role : 'Cliente';
         const existing = await findUserByEmail(normalizedEmail);
-
         if (existing) {
             return res.status(400).json({
                 success: false,
@@ -1304,12 +1307,13 @@ app.post('/api/auth/register', async (req, res) => {
             });
         }
 
+        // Todo registro público recibe siempre el rol 'cliente' por defecto
         const newUser = {
             id: `USR-${Date.now().toString(36).toUpperCase()}`,
             name: String(name).trim(),
             email: normalizedEmail,
             passwordHash: hashPassword(String(password)),
-            role: assignedRole,
+            role: DEFAULT_PUBLIC_ROLE,
             authProvider: 'local',
             googleId: null,
             googleOauthDisabled: false,
@@ -1379,17 +1383,27 @@ app.post('/api/auth/login', async (req, res) => {
 });
 
 /**
- * 2C. AUTENTICACIÓN CON GOOGLE OAUTH 2.0 (Estrictamente aislada de cuentas Administrador)
+ * 2C. AUTENTICACIÓN REAL CON GOOGLE OAUTH 2.0 (Google Identity Services)
+ * Valida idToken con googleClient.verifyIdToken, ignora cualquier role del body,
+ * asigna siempre role = 'cliente' al crear usuarios y bloquea cuentas Administrador.
  */
 app.post('/api/auth/google', async (req, res) => {
     try {
-        const { credential, googleJwt, name, email, role, billing } = req.body || {};
-        const token = credential || googleJwt;
+        const { credential, googleJwt, email, billing } = req.body || {};
+        const idToken = credential || googleJwt;
 
-        if (!token) {
+        // Bloquear de inmediato cualquier intento que incluya el correo reservado de Administrador
+        if (email && isReservedAdminEmail(email)) {
+            return res.status(403).json({
+                verified: false,
+                error: 'La cuenta de Administrador está aislada y no permite inicio de sesión mediante Google OAuth.'
+            });
+        }
+
+        if (!idToken) {
             return res.status(400).json({
                 verified: false,
-                error: 'No se recibió el token de autenticación (credential / googleJwt).'
+                error: 'No se recibió el ID Token de Google (credential).'
             });
         }
 
@@ -1397,34 +1411,30 @@ app.post('/api/auth/google', async (req, res) => {
             !GOOGLE_CLIENT_ID ||
             GOOGLE_CLIENT_ID === 'TU_GOOGLE_CLIENT_ID.apps.googleusercontent.com';
 
-        let resolvedName = name || 'Cliente Verificado (Google OAuth)';
-        let resolvedEmail = (email || 'cliente.verificado@gmail.com').trim().toLowerCase();
-        let mode = 'demo_or_unconfigured_client';
-        let picture = null;
-        let sub = null;
-
-        if (token === 'DEV_LOCAL_TOKEN_SIMULATED' || isPlaceholderClientId) {
-            if (token !== 'DEV_LOCAL_TOKEN_SIMULATED' && token.split('.').length === 3) {
-                try {
-                    const payloadJson = Buffer.from(token.split('.')[1], 'base64url').toString('utf8');
-                    const decoded = JSON.parse(payloadJson);
-                    resolvedName = decoded.name || resolvedName;
-                    resolvedEmail = (decoded.email || resolvedEmail).trim().toLowerCase();
-                    sub = decoded.sub || null;
-                } catch (_) {}
-            }
-        } else {
-            const ticket = await googleClient.verifyIdToken({
-                idToken: token,
-                audience: GOOGLE_CLIENT_ID
+        if (isPlaceholderClientId) {
+            return res.status(503).json({
+                verified: false,
+                error: 'Google OAuth 2.0 no está configurado en el servidor (configura GOOGLE_CLIENT_ID en las variables de entorno).'
             });
-            const payload = ticket.getPayload();
-            resolvedName = payload.name || resolvedName;
-            resolvedEmail = (payload.email || resolvedEmail).trim().toLowerCase();
-            picture = payload.picture || null;
-            sub = payload.sub || null;
-            mode = 'google_verified';
         }
+
+        const ticket = await googleClient.verifyIdToken({
+            idToken: String(idToken),
+            audience: GOOGLE_CLIENT_ID
+        });
+        const payload = ticket.getPayload();
+
+        if (!payload || !payload.email) {
+            return res.status(401).json({
+                verified: false,
+                error: 'El token de Google no contiene un correo electrónico verificado.'
+            });
+        }
+
+        const resolvedEmail = String(payload.email).trim().toLowerCase();
+        const resolvedName = String(payload.name || resolvedEmail.split('@')[0] || 'Cliente').trim();
+        const picture = payload.picture || null;
+        const sub = payload.sub || null;
 
         // REGLA CRÍTICA: Bloquear cualquier intento de usar Google OAuth con la cuenta de Administrador
         if (isReservedAdminEmail(resolvedEmail)) {
@@ -1442,8 +1452,6 @@ app.post('/api/auth/google', async (req, res) => {
             });
         }
 
-        // Google OAuth jamás puede otorgar el rol Administrador
-        const requestedRole = NON_ADMIN_ROLES.includes(role) ? role : null;
         const normalizedBilling = normalizeBilling(billing);
 
         if (!existingUser) {
@@ -1452,7 +1460,7 @@ app.post('/api/auth/google', async (req, res) => {
                 name: resolvedName,
                 email: resolvedEmail,
                 passwordHash: null,
-                role: requestedRole || 'Cliente',
+                role: DEFAULT_PUBLIC_ROLE,
                 authProvider: 'google',
                 googleId: sub || `google_${Date.now()}`,
                 googleOauthDisabled: false,
@@ -1460,9 +1468,8 @@ app.post('/api/auth/google', async (req, res) => {
                 createdAt: new Date().toISOString()
             };
         } else {
-            if (requestedRole && existingUser.role !== 'Administrador') {
-                existingUser.role = requestedRole;
-            }
+            existingUser.name = existingUser.name || resolvedName;
+            existingUser.googleId = existingUser.googleId || sub;
             if (normalizedBilling) {
                 existingUser.billing = normalizedBilling;
             }
@@ -1478,8 +1485,9 @@ app.post('/api/auth/google', async (req, res) => {
         const sessionToken = createSessionToken(safeUser);
 
         return res.status(200).json({
+            success: true,
             verified: true,
-            mode,
+            mode: 'google_verified',
             token: sessionToken,
             user: safeUser
         });
@@ -1494,7 +1502,7 @@ app.post('/api/auth/google', async (req, res) => {
 });
 
 /**
- * 2D. PERFIL DEL USUARIO AUTENTICADO
+ * 2D. PERFIL DEL USUARIO AUTENTICADO (No permite auto-modificación de rol)
  */
 app.get('/api/users/me', requireAuth, async (req, res) => {
     const user = await findUserByEmail(req.authUser.email);
@@ -1506,7 +1514,7 @@ app.get('/api/users/me', requireAuth, async (req, res) => {
 
 app.put('/api/users/me', requireAuth, async (req, res) => {
     try {
-        const { name, role, billing } = req.body || {};
+        const { name, billing } = req.body || {};
         const user = await findUserByEmail(req.authUser.email);
 
         if (!user) {
@@ -1515,10 +1523,6 @@ app.put('/api/users/me', requireAuth, async (req, res) => {
 
         if (name && String(name).trim()) {
             user.name = String(name).trim();
-        }
-        // Solo permitir cambio entre roles no-administrativos desde perfil de cliente
-        if (role && NON_ADMIN_ROLES.includes(role) && user.role !== 'Administrador') {
-            user.role = role;
         }
         if (billing !== undefined) {
             user.billing = normalizeBilling(billing);
