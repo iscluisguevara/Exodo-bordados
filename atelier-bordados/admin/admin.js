@@ -950,6 +950,8 @@ function renderReports(orders, quotes) {
 if (productForm) {
         productForm.addEventListener('submit', async (e) => {
             e.preventDefault();
+            e.stopPropagation();
+
             const payload = {
                 name: document.getElementById('prod-name').value.trim(),
                 category: document.getElementById('prod-category').value,
@@ -958,30 +960,38 @@ if (productForm) {
                 model3d: document.getElementById('prod-model3d').value
             };
 
-            if (adminState.editingProductId) {
-                const res = await apiFetch(`/api/products/${encodeURIComponent(adminState.editingProductId)}`, {
-                    method: 'PUT',
-                    body: JSON.stringify(payload)
-                });
-                if (res.ok) {
-                    cancelEditProduct();
-                    showToast('Producto actualizado correctamente.');
+            try {
+                if (adminState.editingProductId) {
+                    const res = await apiFetch(`/api/products/${encodeURIComponent(adminState.editingProductId)}`, {
+                        method: 'PUT',
+                        body: JSON.stringify(payload)
+                    });
+                    if (res.ok) {
+                        cancelEditProduct();
+                        showToast('Producto actualizado correctamente.');
+                        await loadAllDashboardData();
+                    } else {
+                        const err = await res.json().catch(() => ({}));
+                        showToast(err.error || `Error ${res.status} al actualizar.`);
+                    }
                 } else {
-                    showToast('Error al actualizar el producto.');
+                    const res = await apiFetch('/api/products', {
+                        method: 'POST',
+                        body: JSON.stringify(payload)
+                    });
+                    if (res.ok) {
+                        e.target.reset();
+                        showToast('Producto agregado correctamente.');
+                        await loadAllDashboardData();
+                    } else {
+                        const err = await res.json().catch(() => ({}));
+                        showToast(err.error || `Error ${res.status} al agregar.`);
+                    }
                 }
-            } else {
-                const res = await apiFetch('/api/products', {
-                    method: 'POST',
-                    body: JSON.stringify(payload)
-                });
-                if (res.ok) {
-                    e.target.reset();
-                    showToast('Producto agregado correctamente.');
-                } else {
-                    showToast('Error al agregar el producto.');
-                }
+            } catch (err) {
+                console.error('Error en productForm:', err);
+                showToast('Error de conexión al guardar el producto.');
             }
-            loadAllDashboardData();
         });
     }
 

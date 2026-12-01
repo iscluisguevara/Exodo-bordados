@@ -2584,7 +2584,7 @@ app.post('/api/products', requireAdmin, async (req, res) => {
     res.status(201).json(newProduct);
 });
 
-app.put('/api/products/:id', requireAdmin, async (req, res) => {
+const updateProductHandler = async (req, res) => {
     const { id } = req.params;
     const { name, category, price, description, model3d } = req.body;
     if (!name || !category || !price) {
@@ -2614,7 +2614,7 @@ app.put('/api/products/:id', requireAdmin, async (req, res) => {
             }
             return res.json(updatedProduct);
         } catch (err) {
-            console.error('[PUT /api/products Supabase Error]:', err.message);
+            console.error('[UPDATE /api/products Supabase Error]:', err.message);
             return res.status(500).json({ error: 'Error al actualizar el producto en Supabase' });
         }
     }
@@ -2625,7 +2625,10 @@ app.put('/api/products/:id', requireAdmin, async (req, res) => {
     products[idx] = updatedProduct;
     writeJsonArray(PRODUCTS_FILE, products);
     res.json(updatedProduct);
-});
+};
+
+app.put('/api/products/:id', requireAdmin, updateProductHandler);
+app.patch('/api/products/:id', requireAdmin, updateProductHandler);
 
 app.delete('/api/products/:id', requireAdmin, async (req, res) => {
     const { id } = req.params;
