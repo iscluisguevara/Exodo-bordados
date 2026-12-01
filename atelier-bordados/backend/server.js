@@ -43,7 +43,7 @@ const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || 'TU_GOOGLE_CLIENT_ID.ap
 const AUTH_SECRET = process.env.AUTH_SECRET || 'atelier_hilo_dev_secret_cambia_en_produccion';
 const TAX_RATE = Number.isFinite(Number(process.env.TAX_RATE)) ? Number(process.env.TAX_RATE) : 0.16;
 
-// Credenciales de Mercado Pago desde variables de entorno (jamás se exponen al frontend)
+// Credenciales de Mercado Pago desde variables de entorno (jamás se exponen al frontend ni hay tokens TEST hardcodeados)
 const MP_ACCESS_TOKEN = String(process.env.MP_ACCESS_TOKEN || '').trim();
 const IS_MP_CONFIGURED = Boolean(
     MercadoPagoConfig &&
@@ -51,6 +51,13 @@ const IS_MP_CONFIGURED = Boolean(
     MP_ACCESS_TOKEN &&
     !MP_ACCESS_TOKEN.includes('TU_MP_ACCESS_TOKEN')
 );
+
+function getMercadoPagoMode() {
+    if (!IS_MP_CONFIGURED) return 'UNCONFIGURED';
+    if (MP_ACCESS_TOKEN.startsWith('APP_USR-')) return 'PROD';
+    if (MP_ACCESS_TOKEN.startsWith('TEST-')) return 'SANDBOX';
+    return 'PROD';
+}
 
 function getMercadoPagoClient() {
     if (!IS_MP_CONFIGURED) return null;
@@ -1232,6 +1239,7 @@ app.get('/api/health', async (req, res) => {
         databaseConnected: dbConnected,
         databaseError: dbError,
         mercadoPagoConfigured: IS_MP_CONFIGURED,
+        mercadoPagoMode: getMercadoPagoMode(),
         timestamp: new Date().toISOString(),
         environment: process.env.NODE_ENV || 'development'
     });
@@ -1993,58 +2001,84 @@ app.post('/api/payments/create-preference', async (req, res) => {
         let preferenceId = null;
         let initPoint = null;
         let sandboxInitPoint = null;
-        let simulatedSandbox = false;
+        let checkoutUrl = null;
+        let returnedUrlField = 'init_point';
+        const mpMode = getMercadoPagoMode();
 
         const mpClient = getMercadoPagoClient();
-        if (mpClient) {
-            const preferenceApi = new Preference(mpClient);
-            const preferenceBody = {
-                items: mpItems,
-                payer: {
-                    name: String(user.name).trim(),
-                    email: String(user.email).trim()
-                },
-                external_reference: folio,
-                back_urls: backUrls,
-                auto_return: 'approved',
-                statement_descriptor: 'EXODO BORDADOS',
-                metadata: {
-                    folio,
-                    customer_email: user.email,
-                    coupon_code: appliedCoupon ? appliedCoupon.code : null,
-                    subtotal,
-                    discount,
-                    tax,
-                    total
-                }
-            };
+        if (!mpClient) {
+            return res.status(503).json({
+                success: false,
+                error: 'Mercado Pago no está configurado en el servidor (falta la variable de entorno MP_ACCESS_TOKEN).'
+            });
+        }
 
-            let mpResponse = null;
-            try {
-                mpResponse = await preferenceApi.create({ body: preferenceBody });
-            } catch (mpErr) {
-                // En desarrollo local con http://localhost, algunas cuentas de MP rechazan auto_return en HTTP no-SSL.
-                // Reintentamos automáticamente sin auto_return para no bloquear pruebas locales.
-                const errMsg = String(mpErr?.message || '');
-                if (/auto_return|back_url/i.test(errMsg)) {
-                    const fallbackBody = { ...preferenceBody };
-                    delete fallbackBody.auto_return;
-                    mpResponse = await preferenceApi.create({ body: fallbackBody });
-                } else {
-                    throw mpErr;
-                }
+        const cleanPayerEmail = String(user.email || '').trim().toLowerCase();
+        const cleanPayerName = String(user.name || '').trim();
+        const isTestOrDemoEmail = /(^test_user_|@testuser\.com$|@atelier-demo\.com$|@example\.com$)/i.test(cleanPayerEmail);
+
+        // En producción (APP_USR-), nunca enviar correos de prueba/demo en payer para evitar rechazos de Mercado Pago
+        const mpPayer = {};
+        if (cleanPayerName) {
+            mpPayer.name = cleanPayerName;
+        }
+        if (cleanPayerEmail && !(mpMode === 'PROD' && isTestOrDemoEmail)) {
+            mpPayer.email = cleanPayerEmail;
+        }
+
+        const preferenceApi = new Preference(mpClient);
+        const preferenceBody = {
+            items: mpItems,
+            ...(Object.keys(mpPayer).length > 0 ? { payer: mpPayer } : {}),
+            external_reference: folio,
+            back_urls: backUrls,
+            auto_return: 'approved',
+            statement_descriptor: 'EXODO BORDADOS',
+            metadata: {
+                folio,
+                customer_email: cleanPayerEmail,
+                coupon_code: appliedCoupon ? appliedCoupon.code : null,
+                subtotal,
+                discount,
+                tax,
+                total
             }
+        };
 
-            preferenceId = mpResponse.id || null;
+        let mpResponse = null;
+        try {
+            mpResponse = await preferenceApi.create({ body: preferenceBody });
+        } catch (mpErr) {
+            // En desarrollo local con http://localhost, algunas cuentas de MP rechazan auto_return en HTTP no-SSL.
+            // Reintentamos automáticamente sin auto_return para no bloquear pruebas locales.
+            const errMsg = String(mpErr?.message || '');
+            if (/auto_return|back_url/i.test(errMsg)) {
+                const fallbackBody = { ...preferenceBody };
+                delete fallbackBody.auto_return;
+                mpResponse = await preferenceApi.create({ body: fallbackBody });
+            } else {
+                throw mpErr;
+            }
+        }
+
+        preferenceId = mpResponse.id || null;
+        if (mpMode === 'SANDBOX') {
             initPoint = mpResponse.init_point || null;
             sandboxInitPoint = mpResponse.sandbox_init_point || mpResponse.init_point || null;
+            checkoutUrl = sandboxInitPoint;
+            returnedUrlField = 'sandbox_init_point';
         } else {
-            // Modo sandbox local simulado si aún no se ha configurado MP_ACCESS_TOKEN en .env
-            simulatedSandbox = true;
-            preferenceId = `PREF-SANDBOX-${folio}-${Date.now().toString(36).toUpperCase()}`;
-            sandboxInitPoint = `${backUrls.success}&preference_id=${encodeURIComponent(preferenceId)}&payment_id=SIM-${Date.now()}&status=approved&collection_status=approved`;
-            initPoint = sandboxInitPoint;
+            // En PROD (APP_USR-), devolver siempre init_point y nunca sandbox_init_point
+            initPoint = mpResponse.init_point || null;
+            sandboxInitPoint = null;
+            checkoutUrl = initPoint;
+            returnedUrlField = 'init_point';
         }
+
+        // Log de diagnóstico seguro para Vercel Logs (sin imprimir jamás el token)
+        console.log(
+            `[Mercado Pago] Folio: ${folio} | Modo detectado: ${mpMode} | URL devuelta: ${returnedUrlField} | Preference ID: ${preferenceId || 'N/A'}`
+        );
 
         const updatedOrder = await updateOrderPaymentInStore(folio, 'pending', {
             method: 'mercadopago',
@@ -2063,11 +2097,12 @@ app.post('/api/payments/create-preference', async (req, res) => {
             success: true,
             folio,
             orderId: folio,
+            mpMode,
             preferenceId,
+            checkout_url: checkoutUrl,
             init_point: initPoint,
             sandbox_init_point: sandboxInitPoint,
             back_urls: backUrls,
-            simulatedSandbox,
             pricing: {
                 subtotal,
                 discount,
