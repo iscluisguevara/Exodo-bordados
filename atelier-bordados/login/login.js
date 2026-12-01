@@ -838,7 +838,9 @@ function initPaymentAndCheckoutEvents() {
                     localStorage.setItem(STORAGE_KEYS.LAST_MP_ORDER, JSON.stringify(result.orderRecord));
                 }
 
-                const checkoutUrl = result.init_point || result.sandbox_init_point;
+                const checkoutUrl = result.mpMode === 'SANDBOX'
+                    ? (result.sandbox_init_point || result.checkout_url || result.init_point)
+                    : (result.init_point || result.checkout_url);
                 if (checkoutUrl) {
                     window.location.href = checkoutUrl;
                     return;
