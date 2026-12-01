@@ -11,17 +11,54 @@
     const SESSION_STORAGE_KEY = 'atelier_auth_session';
     const ADMIN_TOKEN_KEY = 'exodo_admin_session_token';
     const MODAL_DISMISSED_KEY = 'exodo_login_modal_dismissed';
+    const PRODUCTION_STAGES = [
+        'Cotización',
+        'Diseño aprobado',
+        'En producción',
+        'En bordado o impresión',
+        'Empaque',
+        'Enviado',
+        'Entregado'
+    ];
 
     let publicConfigPromise = null;
     let publicGoogleClientId = null;
     let activeOnSuccess = null;
     let activeModalMode = 'welcome';
     let modalMounted = false;
+    let myOrdersModalMounted = false;
     let googleRenderedForModal = false;
 
+    function stripAccents(value) {
+        return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    }
+
+    function normalizeRoleKey(role) {
+        const k = stripAccents(role).trim().toLowerCase();
+        if (k === 'administrador' || k === 'admin') return 'administrador';
+        if (k === 'disenador' || k === 'designer') return 'disenador';
+        if (k === 'produccion' || k === 'production') return 'produccion';
+        if (k === 'ventas' || k === 'sales') return 'ventas';
+        return 'cliente';
+    }
+
+    function toCanonicalRole(role) {
+        const map = {
+            administrador: 'Administrador',
+            disenador: 'Diseñador',
+            produccion: 'Producción',
+            ventas: 'Ventas',
+            cliente: 'cliente'
+        };
+        return map[normalizeRoleKey(role)] || 'cliente';
+    }
+
     function isAdminRole(role) {
-        const normalized = String(role || '').trim().toLowerCase();
-        return normalized === 'administrador' || normalized === 'admin';
+        return normalizeRoleKey(role) === 'administrador';
+    }
+
+    function isStaffRole(role) {
+        return ['administrador', 'disenador', 'produccion', 'ventas'].includes(normalizeRoleKey(role));
     }
 
     function getApiUrl(endpointPath) {
@@ -84,7 +121,7 @@
 
         localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
 
-        if (isAdminRole(normalizedUser.role) && token) {
+        if (isStaffRole(normalizedUser.role) && token) {
             sessionStorage.setItem(ADMIN_TOKEN_KEY, token);
         } else {
             sessionStorage.removeItem(ADMIN_TOKEN_KEY);
@@ -119,7 +156,7 @@
     }
 
     function redirectIfAdmin(user, token) {
-        if (!user || !isAdminRole(user.role)) return false;
+        if (!user || !isStaffRole(user.role)) return false;
         if (token) {
             sessionStorage.setItem(ADMIN_TOKEN_KEY, token);
         }
@@ -542,6 +579,165 @@
         showModalError('');
     }
 
+    function normalizeOrderStageForClient(rawStage) {
+        const raw = String(rawStage || 'Cotización').trim();
+        if (PRODUCTION_STAGES.includes(raw)) return raw;
+        if (stripAccents(raw).toLowerCase() === 'bordado/impresion') return 'En bordado o impresión';
+        const match = PRODUCTION_STAGES.find(
+            s => stripAccents(s).toLowerCase() === stripAccents(raw).toLowerCase()
+        );
+        return match || 'Cotización';
+    }
+
+    function mountMyOrdersModal() {
+        if (myOrdersModalMounted || document.getElementById('exodo-my-orders-modal')) {
+            myOrdersModalMounted = true;
+            return;
+        }
+        const backdrop = document.createElement('div');
+        backdrop.id = 'exodo-my-orders-modal';
+        backdrop.className = 'exodo-auth-backdrop hidden';
+        backdrop.setAttribute('role', 'dialog');
+        backdrop.setAttribute('aria-modal', 'true');
+        backdrop.setAttribute('aria-labelledby', 'exodo-my-orders-title');
+        backdrop.innerHTML = `
+            <div class="exodo-auth-dialog exodo-orders-dialog">
+                <button type="button" class="exodo-auth-close" id="exodo-my-orders-close" aria-label="Cerrar">✕</button>
+                <p class="exodo-auth-eyebrow">SEGUIMIENTO DE PRODUCCIÓN • 7 ETAPAS (RF-09)</p>
+                <div class="exodo-orders-head">
+                    <h2 class="exodo-auth-title" id="exodo-my-orders-title">Mis Pedidos</h2>
+                    <button type="button" class="exodo-orders-refresh" id="exodo-my-orders-refresh">↻ Actualizar</button>
+                </div>
+                <p class="exodo-auth-subtitle" id="exodo-my-orders-subtitle">
+                    Consulta el avance en tiempo real de tus prendas personalizadas en taller.
+                </p>
+                <div id="exodo-my-orders-body" class="exodo-orders-list"></div>
+            </div>
+        `;
+        document.body.appendChild(backdrop);
+        myOrdersModalMounted = true;
+
+        const close = () => backdrop.classList.add('hidden');
+        document.getElementById('exodo-my-orders-close')?.addEventListener('click', close);
+        backdrop.addEventListener('click', (e) => {
+            if (e.target === backdrop) close();
+        });
+        document.getElementById('exodo-my-orders-refresh')?.addEventListener('click', () => {
+            loadAndRenderMyOrders();
+        });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && !backdrop.classList.contains('hidden')) close();
+        });
+    }
+
+    async function loadAndRenderMyOrders() {
+        const body = document.getElementById('exodo-my-orders-body');
+        if (!body) return;
+        const session = getSession();
+        if (!session || !session.user) {
+            body.innerHTML = '<p class="exodo-orders-empty">Inicia sesión para consultar tus pedidos.</p>';
+            return;
+        }
+
+        body.innerHTML = '<p class="exodo-orders-loading">Cargando tus pedidos desde Supabase...</p>';
+
+        try {
+            const res = await fetch(getApiUrl('/api/orders/my-orders'), {
+                headers: {
+                    ...(session.token ? { Authorization: `Bearer ${session.token}` } : {})
+                },
+                credentials: 'include'
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.success) {
+                body.innerHTML = `<div class="exodo-auth-error">${escapeHtml(data.error || 'No se pudieron consultar tus pedidos.')}</div>`;
+                return;
+            }
+
+            const orders = Array.isArray(data.orders) ? data.orders : [];
+            if (orders.length === 0) {
+                body.innerHTML = `
+                    <div class="exodo-orders-empty-box">
+                        <p>Aún no tienes pedidos registrados con <strong>${escapeHtml(session.user.email)}</strong>.</p>
+                        <a href="../Models/models.html" class="exodo-auth-submit" style="display:inline-block;width:auto;text-decoration:none;margin-top:0.75rem;">
+                            Diseñar mi primera prenda en 3D →
+                        </a>
+                    </div>
+                `;
+                return;
+            }
+
+            body.innerHTML = orders.map(order => {
+                const folio = order.folio || order.orderId || 'SIN-FOLIO';
+                const stage = normalizeOrderStageForClient(order.status || order.production_stage);
+                const stageIdx = Math.max(0, PRODUCTION_STAGES.indexOf(stage));
+                const progressPercent = Math.round(((stageIdx + 1) / PRODUCTION_STAGES.length) * 100);
+                const totalNum = Number(order.total ?? order.pricing?.total ?? 0);
+                const dateStr = order.createdAt || order.created_at
+                    ? new Date(order.createdAt || order.created_at).toLocaleDateString('es-MX', {
+                          year: 'numeric', month: 'short', day: '2-digit'
+                      })
+                    : '';
+                const items = Array.isArray(order.items) && order.items.length > 0
+                    ? order.items
+                    : (order.order ? [order.order] : []);
+                const itemsText = items
+                    .map(it => `${Number(it.quantity) || 1}× ${it.garmentName || 'Prenda'}`)
+                    .join(' · ');
+
+                const stepsHtml = PRODUCTION_STAGES.map((st, idx) => {
+                    const cls = idx < stageIdx ? 'done' : (idx === stageIdx ? 'current' : '');
+                    return `
+                        <div class="exodo-stage-step ${cls}">
+                            <span class="exodo-stage-dot">${idx < stageIdx ? '✓' : (idx + 1)}</span>
+                            <span class="exodo-stage-label">${escapeHtml(st)}</span>
+                        </div>
+                    `;
+                }).join('');
+
+                return `
+                    <article class="exodo-order-card">
+                        <div class="exodo-order-top">
+                            <div>
+                                <strong class="exodo-order-folio">${escapeHtml(folio)}</strong>
+                                <span class="exodo-order-date">${escapeHtml(dateStr)}</span>
+                            </div>
+                            <div class="exodo-order-right">
+                                <span class="exodo-order-stage-pill">${escapeHtml(stage)}</span>
+                                <strong class="exodo-order-total">$${totalNum.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MXN</strong>
+                            </div>
+                        </div>
+                        <p class="exodo-order-items">${escapeHtml(itemsText || 'Pedido personalizado')}</p>
+                        <div class="exodo-progress-track" aria-label="Progreso ${progressPercent}%">
+                            <div class="exodo-progress-fill" style="width:${progressPercent}%;"></div>
+                        </div>
+                        <div class="exodo-stages-grid">
+                            ${stepsHtml}
+                        </div>
+                    </article>
+                `;
+            }).join('');
+        } catch (_) {
+            body.innerHTML = '<div class="exodo-auth-error">Error de conexión al consultar tus pedidos.</div>';
+        }
+    }
+
+    function openMyOrdersModal() {
+        const session = getSession();
+        if (!session || !session.user) {
+            openModal({
+                mode: 'login',
+                subtitle: 'Inicia sesión para consultar el avance de tus pedidos.',
+                onSuccess: () => openMyOrdersModal()
+            });
+            return;
+        }
+        mountMyOrdersModal();
+        const backdrop = document.getElementById('exodo-my-orders-modal');
+        if (backdrop) backdrop.classList.remove('hidden');
+        loadAndRenderMyOrders();
+    }
+
     function renderNavbarAuthSlot(container) {
         if (!container) return;
         const session = getSession();
@@ -562,20 +758,27 @@
         const user = session.user;
         const displayName = user.name || user.email;
         const initial = (displayName.trim()[0] || 'U').toUpperCase();
-        const admin = isAdminRole(user.role);
-        const roleLabel = admin ? 'Administrador' : 'Cliente';
+        const staff = isStaffRole(user.role);
+        const roleLabel = toCanonicalRole(user.role);
+        const panelLabel = isAdminRole(user.role) ? 'Panel Admin' : 'Panel Taller';
 
         container.innerHTML = `
+            <button type="button" class="nav-orders-btn" data-exodo-my-orders>Mis Pedidos</button>
             <div class="nav-user-session" title="${escapeHtml(user.email)} (${escapeHtml(roleLabel)})">
                 <span class="nav-user-avatar" aria-hidden="true">${escapeHtml(initial)}</span>
                 <div class="nav-user-meta">
                     <span class="nav-user-name">${escapeHtml(displayName)}</span>
                     <span class="nav-user-role">${escapeHtml(roleLabel)}</span>
                 </div>
-                ${admin ? `<a href="${getAdminPageUrl()}" class="nav-admin-pill">Panel Admin</a>` : ''}
+                ${staff ? `<a href="${getAdminPageUrl()}" class="nav-admin-pill">${panelLabel}</a>` : ''}
                 <button type="button" class="nav-logout-btn" data-exodo-logout>Cerrar sesión</button>
             </div>
         `;
+
+        const myOrdersBtn = container.querySelector('[data-exodo-my-orders]');
+        if (myOrdersBtn) {
+            myOrdersBtn.addEventListener('click', openMyOrdersModal);
+        }
 
         const logoutBtn = container.querySelector('[data-exodo-logout]');
         if (logoutBtn) {
@@ -600,7 +803,7 @@
                 const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
                 window.history.replaceState({}, '', cleanUrl);
             }
-            if (session && session.user && isAdminRole(session.user.role)) {
+            if (session && session.user && isStaffRole(session.user.role)) {
                 redirectIfAdmin(session.user, session.token);
                 return;
             }
@@ -626,7 +829,11 @@
         SESSION_STORAGE_KEY,
         ADMIN_TOKEN_KEY,
         MODAL_DISMISSED_KEY,
+        PRODUCTION_STAGES,
+        normalizeRoleKey,
+        toCanonicalRole,
         isAdminRole,
+        isStaffRole,
         getApiUrl,
         getAdminPageUrl,
         getHomePageUrl,
@@ -637,6 +844,7 @@
         loadPublicConfig,
         openModal,
         closeModal,
+        openMyOrdersModal,
         renderNavbarAuthSlot,
         renderAllNavbarAuthSlots,
         maybeOpenInitialModal

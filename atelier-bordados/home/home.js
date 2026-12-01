@@ -418,7 +418,7 @@ function initHomeEvents() {
                 'Cotización',
                 'Diseño aprobado',
                 'En producción',
-                'Bordado/Impresión',
+                'En bordado o impresión',
                 'Empaque',
                 'Enviado',
                 'Entregado'
@@ -426,8 +426,8 @@ function initHomeEvents() {
 
             let currentStage = 'En producción';
             if (foundOrder) {
-                const rawStatus = foundOrder.production_stage || foundOrder.status || 'En producción';
-                currentStage = rawStatus === 'En bordado o impresión' ? 'Bordado/Impresión' : rawStatus;
+                const rawStatus = foundOrder.status || foundOrder.production_stage || 'En producción';
+                currentStage = rawStatus === 'Bordado/Impresión' ? 'En bordado o impresión' : rawStatus;
                 metaInfo.textContent = `Cliente: ${foundOrder.customer_name || foundOrder.user?.name || 'Cliente'} • Producto: ${foundOrder.order?.garmentName || 'Personalizado'} (${foundOrder.order?.techniqueName || 'Bordado'})`;
             } else {
                 metaInfo.textContent = 'Mostrando estado estimado en taller. Verifica tu folio para consulta en vivo.';

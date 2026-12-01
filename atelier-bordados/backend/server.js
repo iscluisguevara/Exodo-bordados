@@ -18,6 +18,10 @@ const express = require('express');
 const cors = require('cors');
 const crypto = require('crypto');
 const { OAuth2Client } = require('google-auth-library');
+const {
+    sendOrderNotificationEmail,
+    getEmailEventForStage
+} = require('./emailService');
 
 let Pool = null;
 try {
@@ -77,22 +81,51 @@ const ADMIN_PASSWORD_HASH = String(process.env.ADMIN_PASSWORD_HASH || '').trim()
 const ADMIN_COOKIE_NAME = 'exodo_admin_token';
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 horas
 
+const CANONICAL_ROLES = ['Administrador', 'Diseñador', 'Producción', 'Ventas', 'cliente'];
+const STAFF_ROLES = ['Administrador', 'Diseñador', 'Producción', 'Ventas'];
 const VALID_ROLES = ['Administrador', 'admin', 'Diseñador', 'Producción', 'Ventas', 'Cliente', 'cliente'];
 const NON_ADMIN_ROLES = ['Diseñador', 'Producción', 'Ventas', 'Cliente', 'cliente'];
 const DEFAULT_PUBLIC_ROLE = 'cliente';
 const VALID_PAYMENT_METHODS = ['mercadopago', 'card', 'transfer', 'paypal', 'branch'];
 
-function isAdminRole(role) {
-    const normalized = String(role || '').trim().toLowerCase();
-    return normalized === 'administrador' || normalized === 'admin';
+function stripAccents(value) {
+    return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 }
 
-// Etapas oficiales de producción para pedidos
+function normalizeRoleKey(role) {
+    const k = stripAccents(role).trim().toLowerCase();
+    if (k === 'administrador' || k === 'admin') return 'administrador';
+    if (k === 'disenador' || k === 'designer') return 'disenador';
+    if (k === 'produccion' || k === 'production') return 'produccion';
+    if (k === 'ventas' || k === 'sales') return 'ventas';
+    return 'cliente';
+}
+
+function toCanonicalRole(role) {
+    const map = {
+        administrador: 'Administrador',
+        disenador: 'Diseñador',
+        produccion: 'Producción',
+        ventas: 'Ventas',
+        cliente: 'cliente'
+    };
+    return map[normalizeRoleKey(role)] || DEFAULT_PUBLIC_ROLE;
+}
+
+function isAdminRole(role) {
+    return normalizeRoleKey(role) === 'administrador';
+}
+
+function isStaffRole(role) {
+    return ['administrador', 'disenador', 'produccion', 'ventas'].includes(normalizeRoleKey(role));
+}
+
+// Etapas oficiales de producción para pedidos (RF-09: 7 etapas exactas)
 const PRODUCTION_STAGES = [
     'Cotización',
     'Diseño aprobado',
     'En producción',
-    'Bordado/Impresión',
+    'En bordado o impresión',
     'Empaque',
     'Enviado',
     'Entregado'
@@ -388,8 +421,14 @@ function normalizeBilling(billing) {
 function normalizeProductionStage(stage) {
     const raw = String(stage || '').trim();
     if (PRODUCTION_STAGES.includes(raw)) return raw;
-    if (raw === 'En bordado o impresión') return 'Bordado/Impresión';
-    if (raw === 'EN_COLA_DE_TALLER') return 'Cotización';
+    const key = stripAccents(raw).toLowerCase();
+    if (key === 'cotizacion' || key === 'en_cola_de_taller') return 'Cotización';
+    if (key === 'diseno aprobado') return 'Diseño aprobado';
+    if (key === 'en produccion') return 'En producción';
+    if (key === 'en bordado o impresion' || key === 'bordado/impresion') return 'En bordado o impresión';
+    if (key === 'empaque') return 'Empaque';
+    if (key === 'enviado') return 'Enviado';
+    if (key === 'entregado') return 'Entregado';
     return 'Cotización';
 }
 
@@ -581,10 +620,31 @@ async function ensureSupabaseDatabaseAndAdmin() {
             );
         }
         await ensureQuotesTableReady();
-        console.log('[Supabase PostgreSQL] Conexión verificada, tabla quotes y cuenta Administrador aseguradas.');
+        await ensureOrdersSchemaReady();
+        console.log('[Supabase PostgreSQL] Conexión verificada, tablas quotes/orders y cuenta Administrador aseguradas.');
     } catch (err) {
         console.error('[Supabase PostgreSQL] Aviso al verificar cuenta Administrador inicial:', err.message);
     }
+}
+
+let ordersSchemaReadyPromise = null;
+
+async function ensureOrdersSchemaReady() {
+    if (!IS_SUPABASE_CONFIGURED || !dbPool) return;
+    if (!ordersSchemaReadyPromise) {
+        ordersSchemaReadyPromise = (async () => {
+            await dbPool.query('ALTER TABLE public.orders DROP CONSTRAINT IF EXISTS orders_production_stage_check;');
+            await dbPool.query('ALTER TABLE public.orders DROP CONSTRAINT IF EXISTS orders_status_check;');
+            await dbPool.query("ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS status VARCHAR(60) NOT NULL DEFAULT 'Cotización';");
+            await dbPool.query('ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();');
+            await dbPool.query("UPDATE public.orders SET production_stage = 'En bordado o impresión' WHERE production_stage = 'Bordado/Impresión';");
+            await dbPool.query("UPDATE public.orders SET status = production_stage WHERE status IS NULL OR status = '' OR status = 'Bordado/Impresión';");
+        })().catch((err) => {
+            ordersSchemaReadyPromise = null;
+            console.warn('[Supabase Orders Schema Notice]:', err.message);
+        });
+    }
+    return ordersSchemaReadyPromise;
 }
 
 let quotesTableReadyPromise = null;
@@ -879,16 +939,16 @@ async function insertOrderIntoStore(orderRecord) {
 
     if (dbPool) {
         try {
-            await ensureDbReady();
+            await ensureOrdersSchemaReady();
             const { rows } = await dbPool.query(
                 `INSERT INTO public.orders (
                     folio, customer_name, customer_email, customer_role, billing, items,
                     subtotal, discount, tax, total, coupon_code,
-                    payment_method, payment_status, payment_details, production_stage, created_at
+                    payment_method, payment_status, payment_details, production_stage, status, created_at
                 ) VALUES (
                     $1, $2, $3, $4, $5, $6,
                     $7, $8, $9, $10, $11,
-                    $12, $13, $14, $15, $16
+                    $12, $13, $14, $15, $15, $16
                 ) RETURNING *`,
                 [
                     normalized.folio,
@@ -982,25 +1042,119 @@ async function updateOrderPaymentInStore(idOrFolio, paymentStatus, paymentPatch 
     return updatedOrder;
 }
 
+async function listOrdersByCustomerEmailFromStore(email) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!cleanEmail) return [];
+
+    if (dbPool) {
+        try {
+            await ensureOrdersSchemaReady();
+            const { rows } = await dbPool.query(
+                'SELECT * FROM public.orders WHERE LOWER(customer_email) = LOWER($1) ORDER BY created_at DESC, id DESC',
+                [cleanEmail]
+            );
+            return rows.map(mapOrderRowToRecord);
+        } catch (err) {
+            console.error('[Supabase listOrdersByCustomerEmailFromStore Error]:', err.message);
+        }
+    }
+
+    const localOrders = readJsonArray(ORDERS_FILE, []);
+    return localOrders
+        .map(mapOrderRowToRecord)
+        .filter(o => String(o.customer_email || o.user?.email || '').trim().toLowerCase() === cleanEmail)
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+}
+
+async function listAllUsersFromStore() {
+    if (IS_SUPABASE_CONFIGURED && dbPool) {
+        const { rows } = await dbPool.query(
+            'SELECT * FROM public.users ORDER BY created_at DESC'
+        );
+        return rows.map(r => sanitizeUser(mapUserRowFromDb(r)));
+    }
+    return readJsonArray(USERS_FILE, []).map(u => sanitizeUser(u));
+}
+
+async function updateUserRoleInStore(userId, targetRole) {
+    const cleanId = String(userId || '').trim();
+    const canonicalRole = toCanonicalRole(targetRole);
+
+    if (IS_SUPABASE_CONFIGURED && dbPool) {
+        const { rows: existingRows } = await dbPool.query(
+            'SELECT * FROM public.users WHERE CAST(id AS TEXT) = $1 LIMIT 1',
+            [cleanId]
+        );
+        if (existingRows.length === 0) {
+            return { ok: false, status: 404, error: 'Usuario no encontrado en Supabase.' };
+        }
+        const existingUser = mapUserRowFromDb(existingRows[0]);
+        if (isReservedAdminEmail(existingUser.email) && !isAdminRole(canonicalRole)) {
+            return {
+                ok: false,
+                status: 403,
+                error: 'No es posible degradar el rol de la cuenta principal de Administrador.'
+            };
+        }
+        if (isAdminRole(canonicalRole) && (existingUser.authProvider === 'google' || existingUser.googleId)) {
+            return {
+                ok: false,
+                status: 400,
+                error: 'Por política de seguridad, una cuenta vinculada a Google OAuth no puede asignarse al rol Administrador.'
+            };
+        }
+
+        const googleDisabled = isAdminRole(canonicalRole) ? true : Boolean(existingUser.googleOauthDisabled);
+        const { rows } = await dbPool.query(
+            `UPDATE public.users
+             SET role = $1,
+                 google_oauth_disabled = $2,
+                 updated_at = NOW()
+             WHERE CAST(id AS TEXT) = $3
+             RETURNING *`,
+            [canonicalRole, googleDisabled, cleanId]
+        );
+        return {
+            ok: true,
+            user: sanitizeUser(mapUserRowFromDb(rows[0]))
+        };
+    }
+
+    const users = readJsonArray(USERS_FILE, []);
+    const idx = users.findIndex(u => String(u.id) === cleanId);
+    if (idx === -1) {
+        return { ok: false, status: 404, error: 'Usuario no encontrado.' };
+    }
+    if (isReservedAdminEmail(users[idx].email) && !isAdminRole(canonicalRole)) {
+        return { ok: false, status: 403, error: 'No es posible degradar el rol de la cuenta principal de Administrador.' };
+    }
+    users[idx].role = canonicalRole;
+    users[idx].updatedAt = new Date().toISOString();
+    writeJsonArray(USERS_FILE, users);
+    return { ok: true, user: sanitizeUser(users[idx]) };
+}
+
 async function updateOrderStageInStore(idOrFolio, newStage) {
     const lookup = String(idOrFolio || '').trim();
+    const canonicalStage = normalizeProductionStage(newStage);
     let updatedOrder = null;
 
     if (dbPool) {
         try {
-            await ensureDbReady();
+            await ensureOrdersSchemaReady();
             const { rows } = await dbPool.query(
                 `UPDATE public.orders
-                 SET production_stage = $1, updated_at = NOW()
+                 SET production_stage = $1, status = $1, updated_at = NOW()
                  WHERE UPPER(folio) = UPPER($2) OR CAST(id AS TEXT) = $2
                  RETURNING *`,
-                [newStage, lookup]
+                [canonicalStage, lookup]
             );
             if (rows.length > 0) {
                 updatedOrder = mapOrderRowToRecord(rows[0]);
             }
         } catch (err) {
             console.error('[Supabase updateOrderStageInStore Error]:', err.message);
+            if (IS_SERVERLESS) throw err;
         }
     }
 
@@ -1012,8 +1166,9 @@ async function updateOrderStageInStore(idOrFolio, newStage) {
                 String(o.id || '') === lookup
         );
         if (idx !== -1) {
-            localOrders[idx].status = newStage;
-            localOrders[idx].production_stage = newStage;
+            localOrders[idx].status = canonicalStage;
+            localOrders[idx].production_stage = canonicalStage;
+            localOrders[idx].updated_at = new Date().toISOString();
             writeJsonArray(ORDERS_FILE, localOrders);
             if (!updatedOrder) {
                 updatedOrder = mapOrderRowToRecord(localOrders[idx]);
@@ -1210,35 +1365,40 @@ function requireAuth(req, res, next) {
     next();
 }
 
-function requireAdmin(req, res, next) {
-    const token = extractTokenFromRequest(req);
-    const decoded = verifySessionToken(token);
-    if (!decoded) {
-        return res.status(401).json({
-            success: false,
-            error: 'Autenticación de Administrador requerida.'
-        });
-    }
-    if (!isAdminRole(decoded.role) || decoded.authProvider === 'google') {
-        return res.status(403).json({
-            success: false,
-            error: 'Acceso denegado. Esta operación requiere rol exclusivo de Administrador.'
-        });
-    }
-    req.authUser = decoded;
-    next();
-}
-
-function requireRole(allowedRoles) {
+function requireRole(allowedRoles = []) {
+    const allowedKeys = allowedRoles.map(normalizeRoleKey);
     return (req, res, next) => {
-        if (!req.authUser || !allowedRoles.includes(req.authUser.role)) {
+        const token = extractTokenFromRequest(req);
+        const decoded = req.authUser || verifySessionToken(token);
+        if (!decoded) {
+            return res.status(401).json({
+                success: false,
+                error: 'Sesión no válida o expirada. Inicia sesión nuevamente.'
+            });
+        }
+
+        const userRoleKey = normalizeRoleKey(decoded.role);
+        if (userRoleKey === 'administrador' && decoded.authProvider === 'google') {
+            return res.status(403).json({
+                success: false,
+                error: 'Acceso denegado. El rol Administrador está aislado de Google OAuth.'
+            });
+        }
+
+        if (!allowedKeys.includes(userRoleKey)) {
             return res.status(403).json({
                 success: false,
                 error: 'No tienes permisos suficientes para esta operación.'
             });
         }
+
+        req.authUser = decoded;
         next();
     };
+}
+
+function requireAdmin(req, res, next) {
+    return requireRole(['Administrador'])(req, res, next);
 }
 
 // Middlewares globales
@@ -1415,8 +1575,9 @@ app.post('/api/auth/login', async (req, res) => {
         const safeUser = sanitizeUser(user);
         const token = createSessionToken(safeUser);
         const userIsAdmin = isAdminRole(safeUser.role);
+        const userIsStaff = isStaffRole(safeUser.role);
 
-        if (userIsAdmin && safeUser.authProvider !== 'google') {
+        if (userIsStaff && !(userIsAdmin && safeUser.authProvider === 'google')) {
             setAdminSessionCookie(res, token);
         } else {
             clearAdminSessionCookie(res);
@@ -1426,6 +1587,7 @@ app.post('/api/auth/login', async (req, res) => {
             success: true,
             verified: true,
             isAdmin: userIsAdmin,
+            isStaff: userIsStaff,
             token,
             user: safeUser
         });
@@ -1856,15 +2018,6 @@ app.post('/api/orders', async (req, res) => {
         const normalizedBilling = normalizeBilling(billing);
         const orderTimestamp = createdAt || new Date().toISOString();
 
-        const emailNotification = {
-            simulated: true,
-            to: user.email,
-            billingCopyTo: normalizedBilling && normalizedBilling.billingEmail ? normalizedBilling.billingEmail : null,
-            subject: `Confirmación de Pedido ${folio} — Exodo Bordados`,
-            sentAt: new Date().toISOString(),
-            preview: `Hola ${user.name}, recibimos tu orden ${folio} con ${processedItems.length} artículo(s) por un total de $${total.toLocaleString()} MXN.`
-        };
-
         const savedOrder = await insertOrderIntoStore({
             folio,
             orderId: folio,
@@ -1897,9 +2050,14 @@ app.post('/api/orders', async (req, res) => {
             },
             payment_method: paymentMethod,
             payment_status: sanitizedPayment.status,
-            payment: sanitizedPayment,
-            emailNotification
+            payment: sanitizedPayment
         });
+
+        // RF-16: Notificación automática de confirmación de pedido (y de pago si ya fue aprobado/pagado)
+        const orderEmailResult = await sendOrderNotificationEmail('order_created', savedOrder);
+        if (['PAGADO_SIMULADO', 'APPROVED'].includes(String(sanitizedPayment.status || '').toUpperCase())) {
+            sendOrderNotificationEmail('payment_confirmed', savedOrder).catch(() => {});
+        }
 
         return res.status(201).json({
             success: true,
@@ -1907,7 +2065,7 @@ app.post('/api/orders', async (req, res) => {
             folio,
             embroideryImageUrl: processedItems[0].embroideryImageUrl,
             orderRecord: savedOrder,
-            emailNotification,
+            emailNotification: orderEmailResult,
             message: 'Orden registrada en taller'
         });
     } catch (error) {
@@ -2158,6 +2316,9 @@ app.post('/api/payments/create-preference', async (req, res) => {
             savedOrder = updatedOrder;
         }
 
+        // RF-16: Notificación automática de confirmación de pedido registrado
+        await sendOrderNotificationEmail('order_created', savedOrder);
+
         return res.status(201).json({
             success: true,
             folio,
@@ -2264,13 +2425,19 @@ app.post('/api/payments/confirm-return', async (req, res) => {
         });
 
         const finalOrder = updatedOrder || existingOrder;
-        const emailNotification = {
+        const wasAlreadyApproved = String(existingOrder.payment_status || '').toLowerCase() === 'approved';
+        let emailNotification = {
             simulated: true,
             to: finalOrder.customer_email,
             billingCopyTo: finalOrder.billing?.billingEmail || null,
-            subject: `Comprobante de Pedido ${finalOrder.folio} (${normalizedPaymentStatus.toUpperCase()}) — Exodo Bordados`,
+            subject: `Comprobante de Pedido ${finalOrder.folio} (${normalizedPaymentStatus.toUpperCase()}) — EXODO Bordados`,
             sentAt: new Date().toISOString()
         };
+
+        // RF-16: Enviar correo de confirmación de pago cuando el pago es aprobado
+        if (normalizedPaymentStatus === 'approved' && !wasAlreadyApproved) {
+            emailNotification = await sendOrderNotificationEmail('payment_confirmed', finalOrder);
+        }
 
         return res.status(200).json({
             success: true,
@@ -2307,16 +2474,23 @@ app.post('/api/payments/webhook', async (req, res) => {
                 const mpStatus = String(mpPayment?.status || 'pending').toLowerCase();
 
                 if (folio) {
+                    const existingBeforeWebhook = await getOrderFromStore(folio);
+                    const wasApproved = String(existingBeforeWebhook?.payment_status || '').toLowerCase() === 'approved';
                     const normalizedStatus = mpStatus === 'approved'
                         ? 'approved'
                         : (['rejected', 'cancelled'].includes(mpStatus) ? 'rejected' : 'pending');
 
-                    await updateOrderPaymentInStore(folio, normalizedStatus, {
+                    const webhookUpdatedOrder = await updateOrderPaymentInStore(folio, normalizedStatus, {
                         method: 'mercadopago',
                         methodLabel: 'Mercado Pago Checkout Pro',
                         paymentId: String(dataId),
                         reference: `MP-PAY-${dataId}`
                     });
+
+                    // RF-16: Correo automático de confirmación de pago desde webhook de Mercado Pago
+                    if (normalizedStatus === 'approved' && !wasApproved && (webhookUpdatedOrder || existingBeforeWebhook)) {
+                        await sendOrderNotificationEmail('payment_confirmed', webhookUpdatedOrder || existingBeforeWebhook);
+                    }
                 }
             }
         }
@@ -2377,8 +2551,8 @@ initJsonFile(QUOTES_FILE, []);
 app.use('/admin', express.static(path.join(__dirname, '../admin')));
 
 /**
- * 5A. AUTENTICACIÓN EXCLUSIVA DE ADMINISTRADOR (POST /api/admin/login)
- * Verifica correo y contraseña contra Supabase / hash en .env y exige role === 'Administrador'
+ * 5A. AUTENTICACIÓN DE PANEL INTERNO (POST /api/admin/login)
+ * Permite acceso a roles operativos: Administrador, Diseñador, Producción y Ventas.
  */
 app.post('/api/admin/login', async (req, res) => {
     try {
@@ -2387,7 +2561,7 @@ app.post('/api/admin/login', async (req, res) => {
         if (!email || !password) {
             return res.status(400).json({
                 success: false,
-                error: 'Ingresa el correo y la contraseña de Administrador.'
+                error: 'Ingresa correo y contraseña.'
             });
         }
 
@@ -2401,72 +2575,134 @@ app.post('/api/admin/login', async (req, res) => {
             });
         }
 
-        if (!isAdminRole(user.role)) {
+        if (!isStaffRole(user.role)) {
             return res.status(403).json({
                 success: false,
-                error: 'Acceso denegado. Esta cuenta no posee privilegios de Administrador.'
+                error: 'Acceso denegado. Esta cuenta no posee permisos para el panel interno.'
             });
         }
 
-        if (user.authProvider === 'google' || user.googleId) {
+        if (isAdminRole(user.role) && (user.authProvider === 'google' || user.googleId)) {
             return res.status(403).json({
                 success: false,
                 error: 'Cuenta inválida para administración: el acceso administrativo está aislado de Google OAuth.'
             });
         }
 
-        const safeAdmin = sanitizeUser(user);
-        const token = createSessionToken(safeAdmin);
+        const safeStaff = sanitizeUser(user);
+        const token = createSessionToken(safeStaff);
         setAdminSessionCookie(res, token);
 
         return res.status(200).json({
             success: true,
             token,
-            user: safeAdmin
+            user: safeStaff,
+            isAdmin: isAdminRole(safeStaff.role),
+            isStaff: true
         });
     } catch (error) {
         console.error('Error en POST /api/admin/login:', error);
         return res.status(500).json({
             success: false,
-            error: 'Error interno al autenticar Administrador.'
+            error: 'Error interno al autenticar en el panel.'
         });
     }
 });
 
 /**
- * 5B. VERIFICACIÓN DE SESIÓN ACTIVA DE ADMINISTRADOR (GET /api/admin/session)
+ * 5B. VERIFICACIÓN DE SESIÓN ACTIVA DEL PANEL INTERNO (GET /api/admin/session)
+ * Permitido para: Administrador, Diseñador, Producción y Ventas.
  */
-app.get('/api/admin/session', requireAdmin, (req, res) => {
+app.get('/api/admin/session', requireRole(STAFF_ROLES), (req, res) => {
+    const roleKey = normalizeRoleKey(req.authUser.role);
     return res.status(200).json({
         authenticated: true,
         user: {
             id: req.authUser.id,
             name: req.authUser.name,
             email: req.authUser.email,
-            role: req.authUser.role
+            role: toCanonicalRole(req.authUser.role),
+            roleKey
         },
+        roles: CANONICAL_ROLES,
         database: IS_SUPABASE_CONFIGURED ? 'supabase_postgresql' : 'local_json_fallback',
         stages: PRODUCTION_STAGES
     });
 });
 
 /**
- * 5C. CIERRE DE SESIÓN DE ADMINISTRADOR (POST /api/admin/logout)
+ * 5C. CIERRE DE SESIÓN DE ADMINISTRADOR / STAFF (POST /api/admin/logout)
  */
 app.post('/api/admin/logout', (req, res) => {
     clearAdminSessionCookie(res);
     return res.status(200).json({
         success: true,
-        message: 'Sesión administrativa cerrada correctamente.'
+        message: 'Sesión cerrada correctamente.'
     });
 });
 
 /**
- * 5D. LISTADO DE PEDIDOS (GET /api/orders)
- * Protegido con requireAdmin: Exige sesión válida con rol exclusivo de Administrador
- * y devuelve todos los pedidos desde public.orders en Supabase.
+ * 5C-2. GESTIÓN DE USUARIOS Y ROLES (RF-15 — Exclusivo Administrador)
+ * GET /api/admin/users
+ * PATCH /api/admin/users/:id/role
  */
-app.get('/api/orders', requireAdmin, async (req, res) => {
+app.get('/api/admin/users', requireRole(['Administrador']), async (req, res) => {
+    try {
+        const users = await listAllUsersFromStore();
+        return res.status(200).json({
+            success: true,
+            roles: CANONICAL_ROLES,
+            users
+        });
+    } catch (error) {
+        console.error('[RF-15 Admin Users Error] GET /api/admin/users:', error);
+        return res.status(500).json({
+            success: false,
+            error: 'No se pudo consultar el listado de usuarios en Supabase.'
+        });
+    }
+});
+
+app.patch('/api/admin/users/:id/role', requireRole(['Administrador']), async (req, res) => {
+    try {
+        const userId = req.params.id;
+        const requestedRole = String(req.body?.role || '').trim();
+        const allowedKeys = CANONICAL_ROLES.map(normalizeRoleKey);
+
+        if (!requestedRole || !allowedKeys.includes(normalizeRoleKey(requestedRole))) {
+            return res.status(400).json({
+                success: false,
+                error: `Rol inválido: "${requestedRole}". Roles permitidos: ${CANONICAL_ROLES.join(', ')}.`
+            });
+        }
+
+        const result = await updateUserRoleInStore(userId, requestedRole);
+        if (!result.ok) {
+            return res.status(result.status || 400).json({
+                success: false,
+                error: result.error
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            user: result.user,
+            message: `Rol de ${result.user.email} actualizado a "${result.user.role}".`
+        });
+    } catch (error) {
+        console.error('[RF-15 Admin Users Error] PATCH /api/admin/users/:id/role:', error);
+        return res.status(500).json({
+            success: false,
+            error: 'No se pudo actualizar el rol del usuario en Supabase.'
+        });
+    }
+});
+
+/**
+ * 5D. LISTADO DE PEDIDOS (GET /api/orders)
+ * Protegido con requireRole: Administrador, Diseñador, Producción y Ventas.
+ */
+app.get('/api/orders', requireRole(STAFF_ROLES), async (req, res) => {
     try {
         const allOrders = await listOrdersFromStore();
         return res.status(200).json(allOrders);
@@ -2480,9 +2716,30 @@ app.get('/api/orders', requireAdmin, async (req, res) => {
 });
 
 /**
+ * 5D-2. PEDIDOS DEL CLIENTE AUTENTICADO (GET /api/orders/my-orders — RF-09)
+ * Devuelve los pedidos del usuario autenticado con su etapa actual entre las 7 etapas.
+ */
+app.get('/api/orders/my-orders', requireAuth, async (req, res) => {
+    try {
+        const myOrders = await listOrdersByCustomerEmailFromStore(req.authUser.email);
+        return res.status(200).json({
+            success: true,
+            stages: PRODUCTION_STAGES,
+            orders: myOrders
+        });
+    } catch (error) {
+        console.error('Error en GET /api/orders/my-orders:', error);
+        return res.status(500).json({
+            success: false,
+            error: 'No se pudieron consultar tus pedidos en este momento.'
+        });
+    }
+});
+
+/**
  * 5E. DETALLE DE UN PEDIDO POR FOLIO O ID (GET /api/orders/:orderId)
  * Permite consulta por folio exacto (AH-2026-XXXX) para seguimiento y comprobante post-pago,
- * o consulta autenticada por ID para el propietario o Administrador.
+ * o consulta autenticada por ID para el propietario o personal autorizado.
  */
 app.get('/api/orders/:orderId', async (req, res) => {
     try {
@@ -2508,7 +2765,7 @@ app.get('/api/orders/:orderId', async (req, res) => {
             const isOwner =
                 String(found.customer_email || '').toLowerCase() ===
                 String(decoded.email || '').toLowerCase();
-            if (!isAdminRole(decoded.role) && !isOwner) {
+            if (!isStaffRole(decoded.role) && !isOwner) {
                 return res.status(403).json({
                     success: false,
                     error: 'No tienes permiso para inspeccionar este pedido.'
@@ -2527,22 +2784,34 @@ app.get('/api/orders/:orderId', async (req, res) => {
 });
 
 /**
- * 5F. ACTUALIZACIÓN DE ETAPA DE PRODUCCIÓN EN SUPABASE (PATCH /api/orders/:id/status)
- * Exclusivo para Administrador. Valida que la etapa pertenezca a las 7 etapas oficiales.
+ * 5F. ACTUALIZACIÓN DE ETAPA DE PRODUCCIÓN EN SUPABASE (PATCH /api/orders/:id/status — RF-09 + RF-16)
+ * Permitido para: Administrador, Diseñador, Producción y Ventas.
+ * Valida las 7 etapas oficiales y dispara notificación automática por correo al cliente.
  */
-app.patch('/api/orders/:id/status', requireAdmin, async (req, res) => {
+app.patch('/api/orders/:id/status', requireRole(STAFF_ROLES), async (req, res) => {
     try {
         const orderKey = req.params.id;
-        const requestedStage = String(req.body?.status || req.body?.production_stage || '').trim();
+        const rawRequestedStage = String(req.body?.status || req.body?.production_stage || '').trim();
+        const canonicalStage = PRODUCTION_STAGES.find(
+            s => stripAccents(s).toLowerCase() === stripAccents(rawRequestedStage).toLowerCase()
+        ) || (stripAccents(rawRequestedStage).toLowerCase() === 'bordado/impresion' ? 'En bordado o impresión' : null);
 
-        if (!PRODUCTION_STAGES.includes(requestedStage)) {
+        if (!canonicalStage) {
             return res.status(400).json({
                 success: false,
-                error: `Etapa de producción inválida: "${requestedStage}". Etapas permitidas: ${PRODUCTION_STAGES.join(', ')}.`
+                error: `Etapa de producción inválida: "${rawRequestedStage}". Etapas permitidas: ${PRODUCTION_STAGES.join(', ')}.`
             });
         }
 
-        const updatedOrder = await updateOrderStageInStore(orderKey, requestedStage);
+        const previousOrder = await getOrderFromStore(orderKey);
+        if (!previousOrder) {
+            return res.status(404).json({
+                success: false,
+                error: `Pedido "${orderKey}" no encontrado.`
+            });
+        }
+
+        const updatedOrder = await updateOrderStageInStore(orderKey, canonicalStage);
         if (!updatedOrder) {
             return res.status(404).json({
                 success: false,
@@ -2550,10 +2819,20 @@ app.patch('/api/orders/:id/status', requireAdmin, async (req, res) => {
             });
         }
 
+        // RF-16: Enviar correo automático según la etapa seleccionada
+        let emailNotification = null;
+        const emailEvent = getEmailEventForStage(canonicalStage);
+        if (emailEvent && previousOrder.status !== canonicalStage) {
+            emailNotification = await sendOrderNotificationEmail(emailEvent, updatedOrder, {
+                stage: canonicalStage
+            });
+        }
+
         return res.status(200).json({
             success: true,
             order: updatedOrder,
-            message: `Etapa del pedido ${updatedOrder.folio} actualizada a "${requestedStage}".`
+            emailNotification,
+            message: `Etapa del pedido ${updatedOrder.folio} actualizada a "${canonicalStage}".`
         });
     } catch (error) {
         console.error('Error en PATCH /api/orders/:id/status:', error);
@@ -2722,10 +3001,10 @@ app.delete('/api/products/:id', requireAdmin, async (req, res) => {
     res.json({ ok: true, deletedId: id });
 });
 
-// Inventario (Protegido para Administrador)
-app.get('/api/inventory', requireAdmin, (req, res) => res.json(readJsonArray(INVENTORY_FILE, DEFAULT_INVENTORY)));
+// Inventario (Protegido para Administrador y Producción)
+app.get('/api/inventory', requireRole(['Administrador', 'Producción']), (req, res) => res.json(readJsonArray(INVENTORY_FILE, DEFAULT_INVENTORY)));
 
-app.patch('/api/inventory/:id', requireAdmin, (req, res) => {
+app.patch('/api/inventory/:id', requireRole(['Administrador', 'Producción']), (req, res) => {
     const inv = readJsonArray(INVENTORY_FILE, DEFAULT_INVENTORY);
     const idx = inv.findIndex(i => i.id === req.params.id);
     if (idx === -1) return res.status(404).json({ error: 'Insumo no encontrado' });
@@ -2941,7 +3220,7 @@ async function insertQuoteIntoStore(quoteData) {
     return normalized;
 }
 
-app.get('/api/quotes', requireAdmin, async (req, res) => {
+app.get('/api/quotes', requireRole(['Administrador', 'Diseñador', 'Ventas']), async (req, res) => {
     try {
         const quotes = await listQuotesFromStore();
         return res.status(200).json(quotes);

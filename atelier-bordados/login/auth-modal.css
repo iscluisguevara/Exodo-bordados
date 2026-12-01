@@ -412,3 +412,214 @@
         max-width: 115px;
     }
 }
+
+/* ============================================================================
+   BOTÓN Y MODAL "MIS PEDIDOS" CON BARRA DE PROGRESO DE 7 ETAPAS (RF-09)
+   ============================================================================ */
+.nav-orders-btn {
+    appearance: none;
+    background: transparent;
+    border: 1px solid var(--accent-gold, #8C6D46);
+    color: var(--accent-gold, #8C6D46);
+    padding: 0.45rem 0.85rem;
+    font-family: var(--font-sans, 'Plus Jakarta Sans', sans-serif);
+    font-size: 0.7rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.09em;
+    cursor: pointer;
+    min-height: 38px;
+    transition: all 0.2s ease;
+    white-space: nowrap;
+}
+
+.nav-orders-btn:hover {
+    background: var(--accent-gold, #8C6D46);
+    color: #fff;
+}
+
+.exodo-orders-dialog {
+    max-width: 780px;
+}
+
+.exodo-orders-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    padding-right: 2.2rem;
+}
+
+.exodo-orders-refresh {
+    appearance: none;
+    background: transparent;
+    border: 1px solid rgba(22, 22, 22, 0.2);
+    color: var(--ink, #161616);
+    padding: 0.38rem 0.75rem;
+    font-family: inherit;
+    font-size: 0.7rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    cursor: pointer;
+}
+
+.exodo-orders-refresh:hover {
+    border-color: var(--ink, #161616);
+    background: rgba(22, 22, 22, 0.05);
+}
+
+.exodo-orders-list {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    margin-top: 0.5rem;
+}
+
+.exodo-orders-loading,
+.exodo-orders-empty {
+    font-size: 0.85rem;
+    color: var(--ink-muted, #66635E);
+    text-align: center;
+    padding: 1.5rem 0;
+}
+
+.exodo-orders-empty-box {
+    text-align: center;
+    padding: 1.75rem 1rem;
+    background: rgba(255, 255, 255, 0.7);
+    border: 1px solid rgba(22, 22, 22, 0.12);
+    font-size: 0.85rem;
+}
+
+.exodo-order-card {
+    background: #ffffff;
+    border: 1px solid rgba(22, 22, 22, 0.14);
+    padding: 1.15rem 1.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.exodo-order-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+}
+
+.exodo-order-folio {
+    font-size: 0.98rem;
+    letter-spacing: 0.05em;
+    display: block;
+}
+
+.exodo-order-date {
+    font-size: 0.73rem;
+    color: var(--ink-muted, #66635E);
+}
+
+.exodo-order-right {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+}
+
+.exodo-order-stage-pill {
+    background: var(--ink, #161616);
+    color: var(--bg-bone, #F6F4EF);
+    padding: 0.25rem 0.65rem;
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+.exodo-order-total {
+    font-size: 0.9rem;
+    color: var(--accent-gold, #8C6D46);
+}
+
+.exodo-order-items {
+    font-size: 0.8rem;
+    color: var(--ink-muted, #66635E);
+}
+
+.exodo-progress-track {
+    width: 100%;
+    height: 6px;
+    background: #E7E2D8;
+    overflow: hidden;
+}
+
+.exodo-progress-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #161616, #8C6D46);
+    transition: width 0.35s ease;
+}
+
+.exodo-stages-grid {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 0.35rem;
+}
+
+.exodo-stage-step {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 0.28rem;
+    padding: 0.35rem 0.2rem;
+    border: 1px solid rgba(22, 22, 22, 0.08);
+    background: #FAF8F5;
+    color: var(--ink-muted, #66635E);
+}
+
+.exodo-stage-step.done {
+    border-color: rgba(140, 109, 70, 0.45);
+    background: #F4EFE6;
+    color: var(--ink, #161616);
+}
+
+.exodo-stage-step.current {
+    border-color: var(--ink, #161616);
+    background: var(--ink, #161616);
+    color: var(--bg-bone, #F6F4EF);
+}
+
+.exodo-stage-dot {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    font-size: 0.65rem;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(22, 22, 22, 0.08);
+}
+
+.exodo-stage-step.done .exodo-stage-dot {
+    background: var(--accent-gold, #8C6D46);
+    color: #fff;
+}
+
+.exodo-stage-step.current .exodo-stage-dot {
+    background: #C8A46E;
+    color: #161616;
+}
+
+.exodo-stage-label {
+    font-size: 0.62rem;
+    line-height: 1.2;
+    font-weight: 600;
+}
+
+@media (max-width: 720px) {
+    .exodo-stages-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}

@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS public.users (
     email TEXT UNIQUE NOT NULL,
     password_hash TEXT NULL,
     role TEXT NOT NULL DEFAULT 'cliente'
-        CHECK (role IN ('Administrador', 'Diseñador', 'Producción', 'Ventas', 'Cliente', 'cliente')),
+        CHECK (role IN ('Administrador', 'admin', 'Diseñador', 'Producción', 'Ventas', 'Cliente', 'cliente')),
     provider VARCHAR(50) NOT NULL DEFAULT 'local',
     auth_provider VARCHAR(50) NOT NULL DEFAULT 'local'
         CHECK (auth_provider IN ('local', 'google')),
@@ -63,7 +63,17 @@ CREATE TABLE IF NOT EXISTS public.orders (
             'Cotización',
             'Diseño aprobado',
             'En producción',
-            'Bordado/Impresión',
+            'En bordado o impresión',
+            'Empaque',
+            'Enviado',
+            'Entregado'
+        )),
+    status VARCHAR(60) NOT NULL DEFAULT 'Cotización'
+        CHECK (status IN (
+            'Cotización',
+            'Diseño aprobado',
+            'En producción',
+            'En bordado o impresión',
             'Empaque',
             'Enviado',
             'Entregado'
@@ -72,8 +82,30 @@ CREATE TABLE IF NOT EXISTS public.orders (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Migraciones idempotentes para RF-09 (7 etapas oficiales en status y production_stage + updated_at)
+ALTER TABLE public.orders DROP CONSTRAINT IF EXISTS orders_production_stage_check;
+ALTER TABLE public.orders DROP CONSTRAINT IF EXISTS orders_status_check;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS status VARCHAR(60) NOT NULL DEFAULT 'Cotización';
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+UPDATE public.orders SET production_stage = 'En bordado o impresión' WHERE production_stage = 'Bordado/Impresión';
+UPDATE public.orders SET status = production_stage WHERE status IS NULL OR status = '' OR status = 'Bordado/Impresión';
+ALTER TABLE public.orders ADD CONSTRAINT orders_production_stage_check CHECK (
+    production_stage IN (
+        'Cotización', 'Diseño aprobado', 'En producción',
+        'En bordado o impresión', 'Empaque', 'Enviado', 'Entregado'
+    )
+);
+ALTER TABLE public.orders ADD CONSTRAINT orders_status_check CHECK (
+    status IN (
+        'Cotización', 'Diseño aprobado', 'En producción',
+        'En bordado o impresión', 'Empaque', 'Enviado', 'Entregado'
+    )
+);
+
 CREATE INDEX IF NOT EXISTS idx_orders_folio ON public.orders (folio);
 CREATE INDEX IF NOT EXISTS idx_orders_stage ON public.orders (production_stage);
+CREATE INDEX IF NOT EXISTS idx_orders_status ON public.orders (status);
+CREATE INDEX IF NOT EXISTS idx_orders_customer_email_lower ON public.orders (LOWER(customer_email));
 CREATE INDEX IF NOT EXISTS idx_orders_created_at ON public.orders (created_at DESC);
 
 -- 2B. TABLA DE CUPONES DE DESCUENTO (Validación en servidor y Checkout)
@@ -298,7 +330,7 @@ INSERT INTO public.orders (
         "status": "PENDIENTE_COMPROBANTE_SPEI",
         "reference": "SPEI-7814-EXODO"
     }'::jsonb,
-    'Bordado/Impresión',
+    'En bordado o impresión',
     '2026-11-25T16:20:00.000Z'
 ),
 (

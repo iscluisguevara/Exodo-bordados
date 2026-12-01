@@ -124,12 +124,14 @@
             </div>
         </section>
 
-        <!-- PESTAÑAS DE MÓDULOS -->
+        <!-- PESTAÑAS DE MÓDULOS (VISIBILIDAD ADAPTADA POR ROL RF-15) -->
         <div class="tabs-bar">
             <button class="tab-btn active" data-tab="orders">Pedidos y Producción</button>
+            <button class="tab-btn" data-tab="quotes">Cotizaciones Especiales</button>
             <button class="tab-btn" data-tab="products">Productos y Servicios</button>
             <button class="tab-btn" data-tab="inventory">Inventario</button>
             <button class="tab-btn" data-tab="coupons">Promociones</button>
+            <button class="tab-btn" data-tab="users">Usuarios y Roles</button>
             <button class="tab-btn" data-tab="reports">Reportes de Ventas</button>
         </div>
 
@@ -138,7 +140,7 @@
             <div class="panel-header-row">
                 <div>
                     <h2>Control de Pedidos y Etapas de Taller</h2>
-                    <p class="panel-subtitle">Consulta el detalle completo de cada orden y actualiza su etapa de producción en tiempo real.</p>
+                    <p class="panel-subtitle">Consulta el detalle completo de cada orden y actualiza su etapa de producción en tiempo real (RF-09).</p>
                 </div>
                 <div class="orders-toolbar">
                     <input
@@ -152,7 +154,7 @@
                         <option value="Cotización">Cotización</option>
                         <option value="Diseño aprobado">Diseño aprobado</option>
                         <option value="En producción">En producción</option>
-                        <option value="Bordado/Impresión">Bordado/Impresión</option>
+                        <option value="En bordado o impresión">En bordado o impresión</option>
                         <option value="Empaque">Empaque</option>
                         <option value="Enviado">Enviado</option>
                         <option value="Entregado">Entregado</option>
@@ -180,6 +182,20 @@
                     <tbody id="orders-tbody"></tbody>
                 </table>
             </div>
+        </section>
+
+        <!-- TAB 1B: COTIZACIONES ESPECIALES Y LOGOS DE REFERENCIA (Admin, Diseñador, Ventas) -->
+        <section class="tab-panel" id="tab-quotes">
+            <div class="panel-header-row">
+                <div>
+                    <h2>Solicitudes de Cotización Especial</h2>
+                    <p class="panel-subtitle">Revisa proyectos a medida, inspecciona los logotipos adjuntos en tamaño completo y descárgalos para producción.</p>
+                </div>
+                <div class="orders-toolbar">
+                    <button type="button" id="btn-refresh-quotes" class="btn-dark">↻ Actualizar</button>
+                </div>
+            </div>
+            <div id="quotes-panel-list" class="quotes-panel-grid"></div>
         </section>
 
         <!-- TAB 2: CRUD DE PRODUCTOS Y SERVICIOS -->
@@ -268,6 +284,39 @@
                         </tr>
                     </thead>
                     <tbody id="coupons-tbody"></tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- TAB 4B: GESTIÓN DE USUARIOS Y ROLES (RF-15 — EXCLUSIVO ADMINISTRADOR) -->
+        <section class="tab-panel" id="tab-users">
+            <div class="panel-header-row">
+                <div>
+                    <h2>Gestión de Usuarios y Roles (RF-15)</h2>
+                    <p class="panel-subtitle">Asigna los 5 niveles de acceso en Supabase: Administrador, Diseñador, Producción, Ventas o cliente.</p>
+                </div>
+                <div class="orders-toolbar">
+                    <input
+                        type="search"
+                        id="users-search-input"
+                        class="toolbar-input"
+                        placeholder="Buscar usuario por nombre, correo o rol..."
+                    >
+                    <button type="button" id="btn-refresh-users" class="btn-dark">↻ Actualizar</button>
+                </div>
+            </div>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Usuario</th>
+                            <th>Correo</th>
+                            <th>Proveedor</th>
+                            <th>Registro</th>
+                            <th>Rol Asignado</th>
+                        </tr>
+                    </thead>
+                    <tbody id="users-tbody"></tbody>
                 </table>
             </div>
         </section>

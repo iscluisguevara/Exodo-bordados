@@ -690,6 +690,27 @@ th {
     flex-wrap: wrap;
 }
 
+.quotes-panel-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    gap: 1rem;
+    margin-top: 1rem;
+}
+
+.quotes-panel-card {
+    background: #FAF8F5;
+    border: 1px solid var(--border);
+    padding: 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.tab-btn.role-hidden,
+.tab-panel.role-hidden {
+    display: none !important;
+}
+
 /* MODAL DETALLE DE PEDIDO */
 .modal-backdrop {
     position: fixed;

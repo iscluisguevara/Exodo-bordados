@@ -7,19 +7,55 @@ const STAGES = [
     'Cotización',
     'Diseño aprobado',
     'En producción',
-    'Bordado/Impresión',
+    'En bordado o impresión',
     'Empaque',
     'Enviado',
     'Entregado'
 ];
 
+const ALL_ROLES = ['Administrador', 'Diseñador', 'Producción', 'Ventas', 'cliente'];
+
+const ROLE_ALLOWED_TABS = {
+    administrador: ['orders', 'quotes', 'products', 'inventory', 'coupons', 'users', 'reports'],
+    disenador: ['orders', 'quotes'],
+    produccion: ['orders', 'inventory'],
+    ventas: ['orders', 'quotes', 'reports']
+};
+
 const ADMIN_TOKEN_STORAGE_KEY = 'exodo_admin_session_token';
 const SHARED_SESSION_STORAGE_KEY = 'atelier_auth_session';
 const MODAL_DISMISSED_KEY = 'exodo_login_modal_dismissed';
 
+function stripAccents(value) {
+    return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
+function normalizeRoleKey(role) {
+    const k = stripAccents(role).trim().toLowerCase();
+    if (k === 'administrador' || k === 'admin') return 'administrador';
+    if (k === 'disenador' || k === 'designer') return 'disenador';
+    if (k === 'produccion' || k === 'production') return 'produccion';
+    if (k === 'ventas' || k === 'sales') return 'ventas';
+    return 'cliente';
+}
+
+function toCanonicalRole(role) {
+    const map = {
+        administrador: 'Administrador',
+        disenador: 'Diseñador',
+        produccion: 'Producción',
+        ventas: 'Ventas',
+        cliente: 'cliente'
+    };
+    return map[normalizeRoleKey(role)] || 'cliente';
+}
+
 function isAdminRole(role) {
-    const normalized = String(role || '').trim().toLowerCase();
-    return normalized === 'administrador' || normalized === 'admin';
+    return normalizeRoleKey(role) === 'administrador';
+}
+
+function isStaffRole(role) {
+    return ['administrador', 'disenador', 'produccion', 'ventas'].includes(normalizeRoleKey(role));
 }
 
 function getApiUrl(endpointPath) {
@@ -49,7 +85,7 @@ function resolveInitialAdminToken() {
     const directToken = sessionStorage.getItem(ADMIN_TOKEN_STORAGE_KEY);
     if (directToken) return directToken;
     const shared = getStoredSharedSession();
-    if (shared && shared.token && isAdminRole(shared.user?.role)) {
+    if (shared && shared.token && isStaffRole(shared.user?.role)) {
         sessionStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, shared.token);
         return shared.token;
     }
@@ -64,6 +100,8 @@ let adminState = {
     inventory: [],
     coupons: [],
     quotes: [],
+    users: [],
+    usersSearchQuery: '',
     stageFilter: 'ALL',
     searchQuery: '',
     activeModalFolio: null,
@@ -114,10 +152,11 @@ function getOrderTotal(order) {
 }
 
 function getOrderStage(order) {
-    const raw = order.production_stage || order.status || 'Cotización';
+    const raw = String(order.status || order.production_stage || 'Cotización').trim();
     if (STAGES.includes(raw)) return raw;
-    if (raw === 'En bordado o impresión') return 'Bordado/Impresión';
-    return 'Cotización';
+    if (stripAccents(raw).toLowerCase() === 'bordado/impresion') return 'En bordado o impresión';
+    const match = STAGES.find(s => stripAccents(s).toLowerCase() === stripAccents(raw).toLowerCase());
+    return match || 'Cotización';
 }
 
 function getOrderFolio(order) {
@@ -206,8 +245,8 @@ function setupLoginGate() {
                 });
                 const data = await res.json().catch(() => ({}));
 
-                if (!res.ok || !data.success || !isAdminRole(data.user?.role)) {
-                    showLoginError(data.error || 'No fue posible iniciar sesión como Administrador.');
+                if (!res.ok || !data.success || !isStaffRole(data.user?.role)) {
+                    showLoginError(data.error || 'No fue posible iniciar sesión en el panel operativo.');
                     return;
                 }
 
@@ -304,10 +343,10 @@ function denyAdminAccessAndRedirect(message, requireAdminPrompt = false) {
 
 async function verifyAdminSessionOnBoot() {
     const sharedSession = getStoredSharedSession();
-    // Si hay sesión activa en el navegador con rol de cliente (no admin), bloquear inmediatamente
-    if (sharedSession && sharedSession.user && !isAdminRole(sharedSession.user.role) && !adminState.token) {
+    // Si hay sesión activa en el navegador con rol de cliente (no staff), bloquear inmediatamente
+    if (sharedSession && sharedSession.user && !isStaffRole(sharedSession.user.role) && !adminState.token) {
         denyAdminAccessAndRedirect(
-            'Tu cuenta tiene rol de cliente y no cuenta con permisos administrativos. Redirigiendo a la tienda...',
+            'Tu cuenta tiene rol de cliente y no cuenta con permisos para el panel operativo. Redirigiendo a la tienda...',
             false
         );
         return;
@@ -316,17 +355,17 @@ async function verifyAdminSessionOnBoot() {
     try {
         const res = await apiFetch('/api/admin/session');
         if (!res.ok) {
-            const isClientSession = Boolean(sharedSession && sharedSession.user && !isAdminRole(sharedSession.user.role));
+            const isClientSession = Boolean(sharedSession && sharedSession.user && !isStaffRole(sharedSession.user.role));
             denyAdminAccessAndRedirect(
                 isClientSession
-                    ? 'Acceso denegado. Tu cuenta tiene rol de cliente y no tiene permisos para el panel administrativo. Redirigiendo a la tienda...'
-                    : 'Acceso denegado. Debes iniciar sesión con una cuenta de Administrador. Redirigiendo al inicio...',
+                    ? 'Acceso denegado. Tu cuenta tiene rol de cliente y no tiene permisos para el panel interno. Redirigiendo a la tienda...'
+                    : 'Acceso denegado. Debes iniciar sesión con una cuenta de equipo (Administrador, Diseñador, Producción o Ventas). Redirigiendo al inicio...',
                 !isClientSession
             );
             return;
         }
         const data = await res.json();
-        if (data && data.authenticated && isAdminRole(data.user?.role)) {
+        if (data && data.authenticated && isStaffRole(data.user?.role)) {
             adminState.user = data.user;
             if (adminState.token) {
                 localStorage.setItem(SHARED_SESSION_STORAGE_KEY, JSON.stringify({
@@ -339,13 +378,13 @@ async function verifyAdminSessionOnBoot() {
             await loadAllDashboardData();
         } else {
             denyAdminAccessAndRedirect(
-                'Acceso denegado. Esta sección es exclusiva para Administradores. Redirigiendo al inicio...',
+                'Acceso denegado. Esta sección es exclusiva para el equipo interno de EXODO. Redirigiendo al inicio...',
                 true
             );
         }
     } catch (_) {
         denyAdminAccessAndRedirect(
-            'No se pudo validar tu sesión administrativa. Redirigiendo al inicio...',
+            'No se pudo validar tu sesión del panel. Redirigiendo al inicio...',
             true
         );
     }
@@ -392,10 +431,43 @@ function unlockAdminPanel(user, dbMode) {
         userBar.classList.remove('is-hidden');
     }
     if (emailPill && user) {
-        emailPill.textContent = `${user.email} (${user.role})`;
+        emailPill.textContent = `${user.email} (${toCanonicalRole(user.role)})`;
     }
     if (dbBadge && dbMode) {
         dbBadge.textContent = dbMode === 'supabase_postgresql' ? 'Supabase PostgreSQL' : ' PostgreSQL / Local';
+    }
+    applyRoleBasedVisibility(user?.role);
+}
+
+function applyRoleBasedVisibility(role) {
+    const roleKey = normalizeRoleKey(role);
+    const allowedTabs = ROLE_ALLOWED_TABS[roleKey] || ['orders'];
+
+    let firstVisibleBtn = null;
+    let activeStillAllowed = false;
+
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+        const tabName = btn.dataset.tab;
+        const allowed = allowedTabs.includes(tabName);
+        btn.classList.toggle('role-hidden', !allowed);
+        btn.hidden = !allowed;
+        if (allowed && !firstVisibleBtn) firstVisibleBtn = btn;
+        if (allowed && btn.classList.contains('active')) activeStillAllowed = true;
+    });
+
+    document.querySelectorAll('.tab-panel').forEach(panel => {
+        const tabName = panel.id.replace(/^tab-/, '');
+        const allowed = allowedTabs.includes(tabName);
+        panel.classList.toggle('role-hidden', !allowed);
+        if (!allowed) panel.classList.remove('active');
+    });
+
+    if (!activeStillAllowed && firstVisibleBtn) {
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+        firstVisibleBtn.classList.add('active');
+        const target = document.getElementById(`tab-${firstVisibleBtn.dataset.tab}`);
+        if (target) target.classList.add('active');
     }
 }
 
@@ -472,17 +544,50 @@ function setupOrdersToolbar() {
             showToast('Pedidos sincronizados.');
         });
     }
+
+    const refreshQuotesBtn = document.getElementById('btn-refresh-quotes');
+    if (refreshQuotesBtn) {
+        refreshQuotesBtn.addEventListener('click', async () => {
+            await loadAllDashboardData();
+            showToast('Cotizaciones sincronizadas.');
+        });
+    }
+
+    const usersSearchInput = document.getElementById('users-search-input');
+    if (usersSearchInput) {
+        usersSearchInput.addEventListener('input', (e) => {
+            adminState.usersSearchQuery = e.target.value.trim().toLowerCase();
+            renderUsers();
+        });
+    }
+
+    const refreshUsersBtn = document.getElementById('btn-refresh-users');
+    if (refreshUsersBtn) {
+        refreshUsersBtn.addEventListener('click', async () => {
+            await loadAllDashboardData();
+            showToast('Usuarios sincronizados desde Supabase.');
+        });
+    }
 }
 
 async function loadAllDashboardData() {
-    if (!adminState.user || adminState.user.role !== 'Administrador') return;
+    if (!adminState.user || !isStaffRole(adminState.user.role)) return;
 
-    const [orders, products, inventory, coupons, quotes] = await Promise.all([
+    const roleKey = normalizeRoleKey(adminState.user.role);
+    const allowedTabs = ROLE_ALLOWED_TABS[roleKey] || ['orders'];
+    const canSeeQuotes = allowedTabs.includes('quotes') || allowedTabs.includes('reports');
+    const canSeeProducts = allowedTabs.includes('products');
+    const canSeeInventory = allowedTabs.includes('inventory');
+    const canSeeCoupons = allowedTabs.includes('coupons');
+    const canSeeUsers = roleKey === 'administrador';
+
+    const [orders, products, inventory, coupons, quotes, usersPayload] = await Promise.all([
         apiFetch('/api/orders').then(r => r.ok ? r.json() : []).catch(() => []),
-        apiFetch('/api/products').then(r => r.ok ? r.json() : []).catch(() => []),
-        apiFetch('/api/inventory').then(r => r.ok ? r.json() : []).catch(() => []),
-        apiFetch('/api/coupons').then(r => r.ok ? r.json() : []).catch(() => []),
-        apiFetch('/api/quotes').then(r => r.ok ? r.json() : []).catch(() => [])
+        canSeeProducts ? apiFetch('/api/products').then(r => r.ok ? r.json() : []).catch(() => []) : Promise.resolve([]),
+        canSeeInventory ? apiFetch('/api/inventory').then(r => r.ok ? r.json() : []).catch(() => []) : Promise.resolve([]),
+        canSeeCoupons ? apiFetch('/api/coupons').then(r => r.ok ? r.json() : []).catch(() => []) : Promise.resolve([]),
+        canSeeQuotes ? apiFetch('/api/quotes').then(r => r.ok ? r.json() : []).catch(() => []) : Promise.resolve([]),
+        canSeeUsers ? apiFetch('/api/admin/users').then(r => r.ok ? r.json() : { users: [] }).catch(() => ({ users: [] })) : Promise.resolve({ users: [] })
     ]);
 
     adminState.orders = Array.isArray(orders) ? orders : [];
@@ -490,13 +595,16 @@ async function loadAllDashboardData() {
     adminState.inventory = Array.isArray(inventory) ? inventory : [];
     adminState.coupons = Array.isArray(coupons) ? coupons : [];
     adminState.quotes = Array.isArray(quotes) ? quotes : [];
+    adminState.users = Array.isArray(usersPayload?.users) ? usersPayload.users : [];
 
     renderKPIs();
     renderStageSummaryBar();
     renderOrders();
-    renderProducts(adminState.products);
-    renderInventory(adminState.inventory);
-    renderCoupons(adminState.coupons);
+    if (canSeeQuotes) renderQuotesPanel(adminState.quotes);
+    if (canSeeProducts) renderProducts(adminState.products);
+    if (canSeeInventory) renderInventory(adminState.inventory);
+    if (canSeeCoupons) renderCoupons(adminState.coupons);
+    if (canSeeUsers) renderUsers();
     renderReports(adminState.orders, adminState.quotes);
 }
 
@@ -721,7 +829,10 @@ async function updateOrderStatus(folio, status) {
             openOrderDetailModal(folio);
         }
 
-        showToast(`Pedido ${folio} actualizado a "${status}"`);
+        const mailSuffix = data.emailNotification && data.emailNotification.sent
+            ? ' · Notificación enviada por correo'
+            : '';
+        showToast(`Pedido ${folio} actualizado a "${status}"${mailSuffix}`);
     } catch (_) {
         showToast('Error de red al actualizar la etapa del pedido.');
     }
@@ -1218,6 +1329,164 @@ function renderReports(orders, quotes) {
             }
         });
     });
+}
+
+function renderQuotesPanel(quotes) {
+    bindQuoteLogoModalEvents();
+    const container = document.getElementById('quotes-panel-list');
+    if (!container) return;
+
+    if (!Array.isArray(quotes) || quotes.length === 0) {
+        container.innerHTML = '<div class="quotes-panel-card"><p class="sub-meta">Aún no se han recibido solicitudes de cotización especial.</p></div>';
+        return;
+    }
+
+    container.innerHTML = quotes.map((q, idx) => {
+        const folio = q.quoteId || q.quote_id || `COT-${idx + 1}`;
+        const logoUrl = q.logo_url || q.logoUrl || null;
+        const logoLabel = q.logo_name || q.logoName || 'Imagen de referencia adjunta';
+        const downloadName = getQuoteDownloadFileName(q);
+        const dateLabel = q.createdAt || q.created_at ? formatDateTime(q.createdAt || q.created_at) : '';
+
+        const mediaHtml = logoUrl
+            ? `
+                <div class="quote-admin-media">
+                    <img
+                        src="${escapeHtml(logoUrl)}"
+                        alt="Logo adjunto de ${escapeHtml(folio)}"
+                        class="quote-admin-thumb"
+                        data-panel-quote-idx="${idx}"
+                        title="Clic para ampliar"
+                    >
+                    <div class="quote-admin-media-info">
+                        <span class="quote-admin-filename">📎 ${escapeHtml(logoLabel)}</span>
+                        <div class="quote-admin-actions">
+                            <button type="button" class="btn-outline" data-panel-quote-idx="${idx}">Ver tamaño completo</button>
+                            <a
+                                href="${escapeHtml(logoUrl)}"
+                                download="${escapeHtml(downloadName)}"
+                                class="btn-small"
+                                ${/^https?:\/\//i.test(logoUrl) ? 'target="_blank" rel="noopener noreferrer"' : ''}
+                            >Descargar</a>
+                        </div>
+                    </div>
+                </div>
+            `
+            : '<span class="sub-meta">Sin imagen adjunta</span>';
+
+        return `
+            <article class="quotes-panel-card">
+                <div class="quote-admin-head">
+                    <strong>${escapeHtml(folio)}</strong>
+                    <span class="quote-admin-meta">${escapeHtml(dateLabel)}</span>
+                </div>
+                <div>
+                    <strong>${escapeHtml(q.name || 'Cliente')}</strong>
+                    <span class="sub-meta">${escapeHtml(q.email || '')}</span>
+                </div>
+                <div class="quote-admin-meta">
+                    ${escapeHtml(q.category || 'Proyecto especial')} · <strong>${Number(q.quantity) || 1} pzas</strong>
+                </div>
+                <p class="quote-admin-notes">${escapeHtml(q.notes || q.details || '')}</p>
+                ${mediaHtml}
+            </article>
+        `;
+    }).join('');
+
+    container.querySelectorAll('[data-panel-quote-idx]').forEach((el) => {
+        el.addEventListener('click', () => {
+            const idx = Number(el.getAttribute('data-panel-quote-idx'));
+            if (!Number.isNaN(idx) && quotes[idx]) {
+                openQuoteLogoModal(quotes[idx]);
+            }
+        });
+    });
+}
+
+function renderUsers() {
+    const tbody = document.getElementById('users-tbody');
+    if (!tbody) return;
+
+    const q = adminState.usersSearchQuery || '';
+    const filtered = adminState.users.filter(u => {
+        if (!q) return true;
+        return (
+            String(u.name || '').toLowerCase().includes(q) ||
+            String(u.email || '').toLowerCase().includes(q) ||
+            String(u.role || '').toLowerCase().includes(q)
+        );
+    });
+
+    if (!filtered.length) {
+        tbody.innerHTML = '<tr><td colspan="5">No se encontraron usuarios registrados.</td></tr>';
+        return;
+    }
+
+    tbody.innerHTML = filtered.map(u => {
+        const canonical = toCanonicalRole(u.role);
+        const provider = u.provider || u.authProvider || 'local';
+        const isCurrentUser = adminState.user && String(adminState.user.email || '').toLowerCase() === String(u.email || '').toLowerCase();
+        const roleOptions = ALL_ROLES.map(r => {
+            const selected = normalizeRoleKey(r) === normalizeRoleKey(canonical) ? 'selected' : '';
+            return `<option value="${escapeHtml(r)}" ${selected}>${escapeHtml(r)}</option>`;
+        }).join('');
+
+        return `
+            <tr>
+                <td>
+                    <strong>${escapeHtml(u.name || 'Usuario')}</strong>
+                    ${isCurrentUser ? '<span class="badge-ok" style="margin-left:6px;">Tú</span>' : ''}
+                </td>
+                <td>${escapeHtml(u.email || '')}</td>
+                <td><span class="badge-rfc">${escapeHtml(provider)}</span></td>
+                <td><span class="sub-meta">${escapeHtml(formatDateTime(u.createdAt || u.created_at))}</span></td>
+                <td>
+                    <select class="stage-select user-role-select" data-user-id="${escapeHtml(u.id)}" data-prev-role="${escapeHtml(canonical)}" aria-label="Cambiar rol de usuario">
+                        ${roleOptions}
+                    </select>
+                </td>
+            </tr>
+        `;
+    }).join('');
+
+    tbody.querySelectorAll('.user-role-select').forEach(selectEl => {
+        selectEl.addEventListener('change', async (e) => {
+            const userId = selectEl.getAttribute('data-user-id');
+            const prevRole = selectEl.getAttribute('data-prev-role');
+            const newRole = e.target.value;
+            selectEl.disabled = true;
+            const ok = await updateUserRole(userId, newRole);
+            selectEl.disabled = false;
+            if (ok) {
+                selectEl.setAttribute('data-prev-role', newRole);
+            } else {
+                selectEl.value = prevRole;
+            }
+        });
+    });
+}
+
+async function updateUserRole(userId, role) {
+    try {
+        const res = await apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/role`, {
+            method: 'PATCH',
+            body: JSON.stringify({ role })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+            showToast(data.error || 'No se pudo actualizar el rol del usuario.');
+            return false;
+        }
+        const idx = adminState.users.findIndex(u => String(u.id) === String(userId));
+        if (idx !== -1 && data.user) {
+            adminState.users[idx] = { ...adminState.users[idx], ...data.user };
+        }
+        showToast(data.message || `Rol actualizado a "${role}" en Supabase.`);
+        return true;
+    } catch (_) {
+        showToast('Error de conexión al actualizar el rol.');
+        return false;
+    }
 }
 
 function setupForms() {

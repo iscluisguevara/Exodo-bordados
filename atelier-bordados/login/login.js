@@ -45,6 +45,14 @@ let publicGoogleClientId = null;
 let lastConfirmedOrder = null;
 let pendingPaymentAfterAuth = false;
 
+function isStaffRole(role) {
+    if (window.ExodoAuth && typeof window.ExodoAuth.isStaffRole === 'function') {
+        return window.ExodoAuth.isStaffRole(role);
+    }
+    const normalized = String(role || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+    return ['administrador', 'admin', 'disenador', 'produccion', 'ventas'].includes(normalized);
+}
+
 function isAdminRole(role) {
     if (window.ExodoAuth && typeof window.ExodoAuth.isAdminRole === 'function') {
         return window.ExodoAuth.isAdminRole(role);
@@ -455,7 +463,7 @@ function persistSession(user, token, verifiedByServer) {
         token,
         verifiedByServer
     }));
-    if (isAdminRole(user?.role) && token) {
+    if (isStaffRole(user?.role) && token) {
         sessionStorage.setItem('exodo_admin_session_token', token);
     } else {
         sessionStorage.removeItem('exodo_admin_session_token');
@@ -488,8 +496,8 @@ function applyAuthenticatedSession(user, verifiedByServer = true, shouldPersist 
         persistSession(authenticatedUser, sessionToken, verifiedByServer);
     }
 
-    // Si el usuario inicia sesión con rol administrador / admin, redirigir al panel administrativo
-    if (allowAdminRedirect && isAdminRole(authenticatedUser.role)) {
+    // Si el usuario inicia sesión con rol operativo (Administrador, Diseñador, Producción o Ventas), redirigir al panel
+    if (allowAdminRedirect && isStaffRole(authenticatedUser.role)) {
         if (sessionToken) {
             sessionStorage.setItem('exodo_admin_session_token', sessionToken);
         }
