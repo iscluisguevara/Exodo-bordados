@@ -947,7 +947,11 @@ function renderReports(orders, quotes) {
         quotes.map(q => `<li><strong>${escapeHtml(q.quoteId)}</strong> - ${escapeHtml(q.name)} (${escapeHtml(q.category)}): ${escapeHtml(q.details || q.notes || '')}</li>`).join('') || '<li>Sin cotizaciones especiales</li>';
 }
 
-if (productForm) {
+function setupForms() {
+    const productForm = document.getElementById('product-form');
+    const couponForm = document.getElementById('coupon-form');
+
+    if (productForm) {
         productForm.addEventListener('submit', async (e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -962,10 +966,10 @@ if (productForm) {
 
             try {
                 if (adminState.editingProductId) {
-                const res = await apiFetch(`/api/products/${encodeURIComponent(adminState.editingProductId)}/update`, {
-                    method: 'POST',
-                    body: JSON.stringify(payload)
-                });
+                    const res = await apiFetch(`/api/products/${encodeURIComponent(adminState.editingProductId)}/update`, {
+                        method: 'POST',
+                        body: JSON.stringify(payload)
+                    });
                     if (res.ok) {
                         cancelEditProduct();
                         showToast('Producto actualizado correctamente.');
@@ -1010,4 +1014,4 @@ if (productForm) {
             loadAllDashboardData();
         });
     }
-
+}
