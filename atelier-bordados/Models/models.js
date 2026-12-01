@@ -31,7 +31,7 @@ const GARMENT_CATALOG = {
         cameraZ: 4.05,
         cameraY: 0.12,
         logoZ: 0.345,
-        defaultPos: { x: 0.22, y: 0.20, scale: 0.26 }
+        defaultPos: { x: 0.23, y: 0.41, scale: 0.26 }
     },
     'tshirt': {
         name: 'Playera Crewneck Heavyweight',
@@ -64,7 +64,7 @@ const GARMENT_CATALOG = {
         cameraZ: 4.25,
         cameraY: 0.15,
         logoZ: 0.365,
-        defaultPos: { x: 0.0, y: 0.18, scale: 0.38 }
+        defaultPos: { x: 0.14, y: 0.08, scale: 0.23 }
     },
     'cap': {
         name: 'Gorra Estructurada 6 Paneles',
@@ -110,11 +110,25 @@ const GLTF_GARMENT_CONFIG = {
         targetSize: 1.8,
         yOffset: 0.1
     },
+    'short-shirt': {
+        url: '../assets/models/short-shirt.glb',
+        rotateX: 0,
+        fitMode: 'maxDim',
+        targetSize: 1.8,
+        yOffset: 0.1
+    },
     'tshirt': {
         url: '../assets/models/tshirt.gltf',
         rotateX: 0,
         fitMode: 'sizeY',
         targetSize: 1.8,
+        yOffset: 0.1
+    },
+    'hoodie': {
+        url: '../assets/models/hoodie.glb',
+        rotateX: 0,
+        fitMode: 'maxDim',
+        targetSize: 1.85,
         yOffset: 0.1
     },
     'polo': {
@@ -995,27 +1009,36 @@ function updateLogoTransform() {
         rawZ[i] = sampleDepthFromGrid(depthGrid, wx, wy);
     }
 
-    const surfaceOffset = orderState.technique === 'embroidery' ? 0.005 : 0.002;
+    const isBeanie = orderState.garmentType === 'beanie';
+const surfaceOffset = orderState.technique === 'embroidery' ? 0.006 : 0.003;
 
-    for (let iy = 0; iy < cols; iy++) {
-        for (let ix = 0; ix < cols; ix++) {
-            const idx = iy * cols + ix;
-            let sum = 0, n = 0;
-            for (let dy = -1; dy <= 1; dy++) {
-                for (let dx = -1; dx <= 1; dx++) {
-                    const nx = ix + dx;
-                    const ny = iy + dy;
-                    if (nx >= 0 && nx < cols && ny >= 0 && ny < cols) {
-                        sum += rawZ[ny * cols + nx];
-                        n++;
-                    }
+for (let iy = 0; iy < cols; iy++) {
+    for (let ix = 0; ix < cols; ix++) {
+        const idx = iy * cols + ix;
+        let sum = 0, n = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                const nx = ix + dx;
+                const ny = iy + dy;
+                if (nx >= 0 && nx < cols && ny >= 0 && ny < cols) {
+                    sum += rawZ[ny * cols + nx];
+                    n++;
                 }
             }
-            const smoothZ = sum / n;
-            const finalZ = Math.max(rawZ[idx], smoothZ) + surfaceOffset;
-            pos.setXYZ(idx, worldXArr[idx], worldYArr[idx], finalZ);
         }
+        const smoothZ = sum / n;
+        let finalX = worldXArr[idx];
+        let finalZ = Math.max(rawZ[idx], smoothZ) + surfaceOffset;
+
+        if (isBeanie) {
+            const len = Math.hypot(finalX, finalZ) || 1;
+            finalX += (finalX / len) * 0.012;
+            finalZ += (finalZ / len) * 0.012;
+        }
+
+        pos.setXYZ(idx, finalX, worldYArr[idx], finalZ);
     }
+}
 
     pos.needsUpdate = true;
     geo.computeVertexNormals();
@@ -1296,17 +1319,16 @@ function buildFishermanBeanie(targetContainer = garmentGroup) {
 
     const cuffGeo = new THREE.CylinderGeometry(0.495, 0.485, 0.27, 40, 10);
     const cPos = cuffGeo.attributes.position;
-    for (let i = 0; i < cPos.count; i++) {
-        let x = cPos.getX(i);
-        let y = cPos.getY(i);
-        let z = cPos.getZ(i);
-        const angle = Math.atan2(z, x);
-        const rib = Math.sin(angle * 32) * 0.011;
-        const edgeRound = Math.cos((y / 0.135) * 1.1) * 0.018;
-        x += Math.cos(angle) * (rib + edgeRound);
-        z += Math.sin(angle) * (rib + edgeRound);
-        cPos.setXYZ(i, x, y, z);
-    }
+for (let i = 0; i < cPos.count; i++) {
+    let x = cPos.getX(i);
+    let y = cPos.getY(i);
+    let z = cPos.getZ(i);
+    const angle = Math.atan2(z, x);
+    const rib = Math.sin(angle * 32) * 0.002;
+    x += Math.cos(angle) * rib;
+    z += Math.sin(angle) * rib;
+    cPos.setXYZ(i, x, y, z);
+}
     cPos.needsUpdate = true;
     cuffGeo.computeVertexNormals();
 
@@ -1657,11 +1679,21 @@ function bindPresetButtons() {
             const isPolo = orderState.garmentType === 'polo';
             const isTshirt = orderState.garmentType === 'tshirt';
             const isLongShirt = orderState.garmentType === 'long-shirt';
+            const isShortShirt = orderState.garmentType === 'short-shirt';
+            const isHoodie = orderState.garmentType === 'hoodie';
 
             if (pos === 'left-chest') {
                 if (isLongShirt) {
                     orderState.logoX = 0.18;
                     orderState.logoY = 0.28;
+                    orderState.logoScale = 0.23;
+                } else if (isShortShirt) {
+                    orderState.logoX = 0.23;
+                    orderState.logoY = 0.41;
+                    orderState.logoScale = 0.26;
+                } else if (isHoodie) {
+                    orderState.logoX = 0.14;
+                    orderState.logoY = 0.08;
                     orderState.logoScale = 0.23;
                 } else {
                     orderState.logoX = isPolo ? 0.22 : (isTshirt ? 0.25 : 0.27);
@@ -1673,6 +1705,10 @@ function bindPresetButtons() {
                     orderState.logoX = 0.00;
                     orderState.logoY = 0.24;
                     orderState.logoScale = 0.26;
+                } else if (isHoodie) {
+                    orderState.logoX = 0.00;
+                    orderState.logoY = 0.07;
+                    orderState.logoScale = 0.29;
                 } else {
                     orderState.logoX = 0.0;
                     orderState.logoY = isPolo ? 0.28 : 0.41;
@@ -1683,6 +1719,28 @@ function bindPresetButtons() {
                     orderState.logoX = -0.18;
                     orderState.logoY = 0.28;
                     orderState.logoScale = 0.23;
+                } else if (isShortShirt) {
+                    orderState.logoX = -0.23;
+                    orderState.logoY = 0.41;
+                    orderState.logoScale = 0.26;
+                } else if (isHoodie) {
+                    orderState.logoX = -0.14;
+                    orderState.logoY = 0.08;
+                    orderState.logoScale = 0.23;
+                } else {
+                    orderState.logoX = isPolo ? -0.22 : (isTshirt ? -0.25 : -0.27);
+                    orderState.logoY = isPolo ? 0.42 : (isTshirt ? 0.48 : 0.51);
+                    orderState.logoScale = isPolo ? 0.26 : 0.34;
+                }
+            } else if (pos === 'right-chest') {
+                if (isLongShirt) {
+                    orderState.logoX = -0.18;
+                    orderState.logoY = 0.28;
+                    orderState.logoScale = 0.23;
+                } else if (isShortShirt) {
+                    orderState.logoX = -0.23;
+                    orderState.logoY = 0.41;
+                    orderState.logoScale = 0.26;
                 } else {
                     orderState.logoX = isPolo ? -0.22 : (isTshirt ? -0.25 : -0.27);
                     orderState.logoY = isPolo ? 0.42 : (isTshirt ? 0.48 : 0.51);
