@@ -482,7 +482,7 @@ async function loadAdminCatalogProducts() {
 
         const baseIds = new Set([
             'PRD-01', 'PRD-02', 'PRD-03', 'PRD-04', 'PRD-05', 'PRD-06',
-            'PRD-07', 'PRD-08', 'PRD-09', 'PRD-10', 'PRD-11', 'PRD-12'
+            'PRD-07', 'PRD-08', 'PRD-09', 'PRD-10', 'PRD-11', 'PRD-12', 'PRD-13'
         ]);
         const extraProducts = products.filter(p => !baseIds.has(p.id));
         if (!extraProducts.length) return;

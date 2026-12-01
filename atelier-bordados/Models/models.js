@@ -87,6 +87,17 @@ const GARMENT_CATALOG = {
         cameraY: 0.05,
         logoZ: 0.545,
         defaultPos: { x: 0.0, y: -0.17, scale: 0.28 }
+    },
+    'wristband': {
+        name: 'Pulsera Bordada (Prueba MP)',
+        basePrice: 1,
+        weave: 'twill',
+        weaveLabel: 'CINTA TEXTIL TEJIDA DE ALTA DENSIDAD',
+        category: 'headwear',
+        cameraZ: 2.35,
+        cameraY: 0.04,
+        logoZ: 0.51,
+        defaultPos: { x: 0.0, y: 0.0, scale: 0.22 }
     }
 };
 
@@ -790,6 +801,8 @@ function loadOrGetGarmentNode(type) {
         procGroup.name = `garment_${type}`;
         if (type === 'beanie') {
             buildFishermanBeanie(procGroup);
+        } else if (type === 'wristband') {
+            buildWristband(procGroup);
         } else {
             buildAnatomicalTop(type, procGroup);
         }
@@ -887,6 +900,9 @@ function buildGarmentModel(type) {
     } else if (type === 'beanie') {
         shadowPlane.position.y = -0.60;
         shadowPlane.scale.set(0.72, 0.72, 1);
+    } else if (type === 'wristband') {
+        shadowPlane.position.y = -0.35;
+        shadowPlane.scale.set(0.65, 0.65, 1);
     } else {
         shadowPlane.position.y = -1.08;
         shadowPlane.scale.set(1, 1, 1);
@@ -1301,6 +1317,43 @@ function buildFishermanBeanie(targetContainer = garmentGroup) {
     targetContainer.add(beanieGroup);
 }
 
+function buildWristband(targetContainer = garmentGroup) {
+    const bandGroup = new THREE.Group();
+
+    // Banda principal de la pulsera textil
+    const bandGeo = new THREE.CylinderGeometry(0.48, 0.48, 0.26, 48, 8, true);
+    const bandOuter = new THREE.Mesh(bandGeo, fabricMaterial);
+    bandOuter.material.side = THREE.DoubleSide;
+    bandGroup.add(bandOuter);
+
+    // Forro interior de la pulsera
+    const innerBand = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.455, 0.455, 0.255, 48, 1, true),
+        innerNeckMaterial
+    );
+    innerBand.material.side = THREE.DoubleSide;
+    bandGroup.add(innerBand);
+
+    // Bordes superiores e inferiores con costura reforzada
+    const rimGeo = new THREE.TorusGeometry(0.468, 0.018, 14, 48);
+    [0.13, -0.13].forEach((yPos) => {
+        const rim = new THREE.Mesh(rimGeo, secondaryMaterial);
+        rim.rotation.x = Math.PI / 2;
+        rim.position.y = yPos;
+        bandGroup.add(rim);
+    });
+
+    // Broche metálico decorativo en la parte trasera
+    const clasp = new THREE.Mesh(
+        new THREE.BoxGeometry(0.14, 0.20, 0.05),
+        accentMetalMaterial
+    );
+    clasp.position.set(0, 0, -0.48);
+    bandGroup.add(clasp);
+
+    targetContainer.add(bandGroup);
+}
+
 function analyzeLogoWithAI(imgElement, autoSwitchIfRecommended = false) {
     const sCtx = sharedSampleCanvas.getContext('2d');
     sCtx.clearRect(0, 0, 96, 96);
@@ -1576,7 +1629,7 @@ function setTechniqueMode(tech) {
 
 function updatePresetButtonsForGarment(type) {
     const presetRow = document.getElementById('preset-row');
-    if (type === 'cap' || type === 'beanie') {
+    if (type === 'cap' || type === 'beanie' || type === 'wristband') {
         presetRow.innerHTML = `
             <button type="button" class="btn-preset active" data-pos="front-center">Frente Central</button>
             <button type="button" class="btn-preset" data-pos="side-left">Lateral Izq.</button>
@@ -1600,6 +1653,7 @@ function bindPresetButtons() {
 
             const pos = btn.dataset.pos;
             const isBeanie = orderState.garmentType === 'beanie';
+            const isWristband = orderState.garmentType === 'wristband';
             const isPolo = orderState.garmentType === 'polo';
             const isTshirt = orderState.garmentType === 'tshirt';
             const isLongShirt = orderState.garmentType === 'long-shirt';
@@ -1636,16 +1690,16 @@ function bindPresetButtons() {
                 }
             } else if (pos === 'front-center') {
                 orderState.logoX = 0.0;
-                orderState.logoY = isBeanie ? -0.17 : -0.08;
-                orderState.logoScale = isBeanie ? 0.28 : 0.37;
+                orderState.logoY = isWristband ? 0.0 : (isBeanie ? -0.17 : -0.08);
+                orderState.logoScale = isWristband ? 0.22 : (isBeanie ? 0.28 : 0.37);
             } else if (pos === 'side-left') {
                 orderState.logoX = 0.22;
-                orderState.logoY = isBeanie ? -0.17 : 0.04;
-                orderState.logoScale = 0.22;
+                orderState.logoY = isWristband ? 0.0 : (isBeanie ? -0.17 : 0.04);
+                orderState.logoScale = isWristband ? 0.18 : 0.22;
             } else if (pos === 'side-right') {
                 orderState.logoX = -0.22;
-                orderState.logoY = isBeanie ? -0.17 : 0.04;
-                orderState.logoScale = 0.22;
+                orderState.logoY = isWristband ? 0.0 : (isBeanie ? -0.17 : 0.04);
+                orderState.logoScale = isWristband ? 0.18 : 0.22;
             }
 
             syncSlidersWithState();
@@ -1666,11 +1720,15 @@ function syncSlidersWithState() {
 }
 
 function updateDynamicPricing() {
-    const scaleSurcharge = orderState.logoScale > 0.35
-        ? Math.round((orderState.logoScale - 0.35) * 320)
-        : 0;
-    const techAdjustment = orderState.technique === 'embroidery' ? 0 : -30;
-    orderState.price = Math.max(350, orderState.basePrice + scaleSurcharge + techAdjustment);
+    if (orderState.garmentType === 'wristband' || orderState.basePrice <= 10) {
+        orderState.price = orderState.basePrice;
+    } else {
+        const scaleSurcharge = orderState.logoScale > 0.35
+            ? Math.round((orderState.logoScale - 0.35) * 320)
+            : 0;
+        const techAdjustment = orderState.technique === 'embroidery' ? 0 : -30;
+        orderState.price = Math.max(350, orderState.basePrice + scaleSurcharge + techAdjustment);
+    }
 
     const priceEl = document.getElementById('live-total-price');
     if (priceEl) {

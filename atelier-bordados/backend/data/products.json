@@ -82,5 +82,12 @@
     "category": "Artículos promocionales",
     "price": 650,
     "description": "Serigrafía a 1 tinta para eventos o empresas."
+  },
+  {
+    "id": "PRD-13",
+    "name": "Pulsera Bordada (Prueba MP)",
+    "category": "Artículos promocionales",
+    "price": 1,
+    "description": "Pulsera textil tejida ajustable de $1 MXN para pruebas de Mercado Pago."
   }
 ]
