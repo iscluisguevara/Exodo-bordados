@@ -436,7 +436,42 @@
                         <input type="number" id="quote-qty" min="1" placeholder="Cantidad estimada (pzas)" required>
                     </div>
                     <textarea id="quote-notes" rows="3" placeholder="Describe tu diseño, medidas, colores o fecha límite de entrega..." required></textarea>
-                    <button type="submit" class="btn-primary">Enviar Solicitud de Cotización →</button>
+
+                    <!-- Campo opcional: Adjuntar logo o imagen de referencia -->
+                    <div class="quote-upload-field" id="quote-upload-field">
+                        <label for="quote-logo-input" class="quote-upload-label">
+                            Adjuntar logo o imagen de referencia <span>(Opcional)</span>
+                        </label>
+                        <input
+                            type="file"
+                            id="quote-logo-input"
+                            name="quoteLogo"
+                            accept="image/jpeg,image/jpg,image/png,image/webp,image/svg+xml"
+                            hidden
+                        >
+                        <label for="quote-logo-input" class="quote-upload-dropzone" id="quote-logo-dropzone">
+                            <span class="quote-upload-icon" aria-hidden="true">↑</span>
+                            <div class="quote-upload-copy">
+                                <strong>Seleccionar o arrastrar imagen de referencia</strong>
+                                <small>JPG, JPEG, PNG, WEBP o SVG • Tamaño máximo 5 MB</small>
+                            </div>
+                        </label>
+
+                        <div id="quote-logo-preview-wrap" class="quote-logo-preview hidden">
+                            <img id="quote-logo-thumb" src="" alt="Vista previa del logo adjunto" class="quote-logo-thumb">
+                            <div class="quote-logo-info">
+                                <strong id="quote-logo-filename" class="quote-logo-filename"></strong>
+                                <small id="quote-logo-meta" class="quote-logo-meta"></small>
+                            </div>
+                            <div class="quote-logo-actions">
+                                <button type="button" id="quote-logo-change-btn" class="quote-logo-btn">Cambiar</button>
+                                <button type="button" id="quote-logo-remove-btn" class="quote-logo-btn quote-logo-btn-remove">Quitar</button>
+                            </div>
+                        </div>
+                        <p id="quote-logo-error" class="quote-logo-error hidden" role="alert"></p>
+                    </div>
+
+                    <button type="submit" id="quote-submit-btn" class="btn-primary">Enviar Solicitud de Cotización →</button>
                     <p id="quote-feedback" class="quote-feedback hidden"></p>
                 </form>
             </div>

@@ -104,6 +104,11 @@ const googleClient = new OAuth2Client(GOOGLE_CLIENT_ID);
 // CONEXIÓN A SUPABASE (PostgreSQL Shared Pooler puerto 6543 con SSL)
 // ============================================================================
 const RAW_DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
+const SUPABASE_URL = String(process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+const SUPABASE_STORAGE_KEY = String(
+    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || ''
+).trim();
+const SUPABASE_QUOTES_BUCKET = String(process.env.SUPABASE_QUOTES_BUCKET || 'quotes-logos').trim();
 const IS_SUPABASE_CONFIGURED = Boolean(
     Pool &&
     RAW_DATABASE_URL &&
@@ -575,10 +580,44 @@ async function ensureSupabaseDatabaseAndAdmin() {
                 [crypto.randomUUID(), 'Administrador General Éxodo', ADMIN_EMAIL, ADMIN_PASSWORD_HASH]
             );
         }
-        console.log('[Supabase PostgreSQL] Conexión verificada y cuenta Administrador asegurada.');
+        await ensureQuotesTableReady();
+        console.log('[Supabase PostgreSQL] Conexión verificada, tabla quotes y cuenta Administrador aseguradas.');
     } catch (err) {
         console.error('[Supabase PostgreSQL] Aviso al verificar cuenta Administrador inicial:', err.message);
     }
+}
+
+let quotesTableReadyPromise = null;
+
+async function ensureQuotesTableReady() {
+    if (!IS_SUPABASE_CONFIGURED || !dbPool) return;
+    if (!quotesTableReadyPromise) {
+        quotesTableReadyPromise = (async () => {
+            await dbPool.query(`
+                CREATE TABLE IF NOT EXISTS public.quotes (
+                    id BIGSERIAL PRIMARY KEY,
+                    quote_id VARCHAR(32) UNIQUE NOT NULL,
+                    name VARCHAR(150) NOT NULL,
+                    email VARCHAR(255) NOT NULL,
+                    category VARCHAR(150) NOT NULL,
+                    quantity INTEGER NOT NULL DEFAULT 1,
+                    notes TEXT NOT NULL DEFAULT '',
+                    logo_url TEXT NULL,
+                    logo_name VARCHAR(255) NULL,
+                    status VARCHAR(60) NOT NULL DEFAULT 'Cotización',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+            `);
+            await dbPool.query('ALTER TABLE public.quotes ADD COLUMN IF NOT EXISTS logo_url TEXT;');
+            await dbPool.query('ALTER TABLE public.quotes ADD COLUMN IF NOT EXISTS logo_name VARCHAR(255);');
+        })().catch((err) => {
+            quotesTableReadyPromise = null;
+            console.error('[Supabase Quotes Schema Error]:', err.message);
+            throw err;
+        });
+    }
+    return quotesTableReadyPromise;
 }
 
 function ensureDbReady() {
@@ -2737,21 +2776,241 @@ app.delete('/api/coupons/:code', requireAdmin, async (req, res) => {
     }
 });
 
-// Solicitudes de Cotización Especial
-app.get('/api/quotes', requireAdmin, (req, res) => res.json(readJsonArray(QUOTES_FILE, [])));
+// ============================================================================
+// SOLICITUDES DE COTIZACIÓN ESPECIAL (Supabase PostgreSQL + Storage opcional)
+// ============================================================================
+const QUOTE_MAX_LOGO_BYTES = 5 * 1024 * 1024; // 5 MB
+const QUOTE_ALLOWED_MIME_TO_EXT = {
+    'image/jpeg': 'jpg',
+    'image/jpg': 'jpg',
+    'image/png': 'png',
+    'image/webp': 'webp',
+    'image/svg+xml': 'svg'
+};
 
-app.post('/api/quotes', (req, res) => {
-    const quotes = readJsonArray(QUOTES_FILE, []);
-    const quoteId = `COT-2026-${Math.floor(1000 + Math.random() * 9000)}`;
-    const newQuote = {
+function mapQuoteRowToRecord(row) {
+    if (!row) return null;
+    const quoteId = row.quote_id || row.quoteId || `COT-2026-${row.id || '0000'}`;
+    const notes = String(row.notes || row.details || '').trim();
+    const logoUrl = row.logo_url || row.logoUrl || null;
+    const logoName = row.logo_name || row.logoName || null;
+    const createdAt = row.created_at
+        ? new Date(row.created_at).toISOString()
+        : (row.createdAt || new Date().toISOString());
+    return {
+        id: row.id || quoteId,
         quoteId,
-        createdAt: new Date().toISOString(),
-        status: 'Cotización',
-        ...req.body
+        quote_id: quoteId,
+        name: String(row.name || '').trim(),
+        email: String(row.email || '').trim(),
+        category: String(row.category || '').trim(),
+        quantity: Number(row.quantity) || 1,
+        notes,
+        details: notes,
+        logo_url: logoUrl,
+        logoUrl,
+        logo_name: logoName,
+        logoName,
+        status: row.status || 'Cotización',
+        createdAt,
+        created_at: createdAt
     };
-    quotes.push(newQuote);
-    writeJsonArray(QUOTES_FILE, quotes);
-    res.status(201).json({ success: true, quoteId, quote: newQuote });
+}
+
+async function validateAndStoreQuoteLogo({ logoDataUrl, logoUrl, logoName, quoteId }) {
+    const rawDataUrl = typeof logoDataUrl === 'string' ? logoDataUrl.trim() : '';
+    const rawUrl = typeof logoUrl === 'string' ? logoUrl.trim() : '';
+    const cleanLogoName = typeof logoName === 'string' && logoName.trim()
+        ? logoName.trim().slice(0, 180)
+        : null;
+
+    if (!rawDataUrl && !rawUrl) {
+        return { ok: true, logoUrl: null, logoName: null };
+    }
+
+    if (!rawDataUrl && /^https?:\/\//i.test(rawUrl)) {
+        return { ok: true, logoUrl: rawUrl, logoName: cleanLogoName };
+    }
+
+    const match = rawDataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp|svg\+xml));base64,([A-Za-z0-9+/=\s]+)$/i);
+    if (!match) {
+        return {
+            ok: false,
+            status: 400,
+            error: 'Formato de imagen no válido. Solo se permiten archivos JPG, JPEG, PNG, WEBP o SVG.'
+        };
+    }
+
+    const mimeType = match[1].toLowerCase();
+    const ext = QUOTE_ALLOWED_MIME_TO_EXT[mimeType] || 'png';
+    const base64Body = match[2].replace(/\s+/g, '');
+    const buffer = Buffer.from(base64Body, 'base64');
+
+    if (buffer.length === 0) {
+        return { ok: false, status: 400, error: 'La imagen adjunta está vacía o dañada.' };
+    }
+    if (buffer.length > QUOTE_MAX_LOGO_BYTES) {
+        return {
+            ok: false,
+            status: 400,
+            error: 'La imagen adjunta supera el límite máximo permitido de 5 MB.'
+        };
+    }
+
+    // Si Supabase Storage está configurado, subir al bucket público quotes-logos
+    if (SUPABASE_URL && SUPABASE_STORAGE_KEY) {
+        try {
+            const safeQuoteSlug = String(quoteId || 'quote').replace(/[^a-zA-Z0-9_-]/g, '');
+            const objectPath = `${safeQuoteSlug}-${Date.now()}.${ext}`;
+            const uploadEndpoint = `${SUPABASE_URL}/storage/v1/object/${encodeURIComponent(SUPABASE_QUOTES_BUCKET)}/${objectPath}`;
+            const uploadRes = await fetch(uploadEndpoint, {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${SUPABASE_STORAGE_KEY}`,
+                    apikey: SUPABASE_STORAGE_KEY,
+                    'Content-Type': mimeType === 'image/jpg' ? 'image/jpeg' : mimeType,
+                    'x-upsert': 'true'
+                },
+                body: buffer
+            });
+            if (uploadRes.ok) {
+                const publicUrl = `${SUPABASE_URL}/storage/v1/object/public/${encodeURIComponent(SUPABASE_QUOTES_BUCKET)}/${objectPath}`;
+                return {
+                    ok: true,
+                    logoUrl: publicUrl,
+                    logoName: cleanLogoName || objectPath
+                };
+            }
+            const errText = await uploadRes.text().catch(() => '');
+            console.warn('[Supabase Storage quotes-logos] Fallback a PostgreSQL:', uploadRes.status, errText);
+        } catch (storageErr) {
+            console.warn('[Supabase Storage quotes-logos] Error de red, usando almacenamiento en PostgreSQL:', storageErr.message);
+        }
+    }
+
+    // Almacenamiento persistente en PostgreSQL (public.quotes.logo_url) compatible con Vercel serverless
+    return {
+        ok: true,
+        logoUrl: `data:${mimeType === 'image/jpg' ? 'image/jpeg' : mimeType};base64,${base64Body}`,
+        logoName: cleanLogoName || `${quoteId}.${ext}`
+    };
+}
+
+async function listQuotesFromStore() {
+    if (IS_SUPABASE_CONFIGURED && dbPool) {
+        await ensureQuotesTableReady();
+        const { rows } = await dbPool.query(
+            'SELECT * FROM public.quotes ORDER BY created_at DESC LIMIT 200'
+        );
+        return rows.map(mapQuoteRowToRecord);
+    }
+    return readJsonArray(QUOTES_FILE, []).map(mapQuoteRowToRecord);
+}
+
+async function insertQuoteIntoStore(quoteData) {
+    const normalized = mapQuoteRowToRecord(quoteData);
+
+    if (IS_SUPABASE_CONFIGURED && dbPool) {
+        await ensureQuotesTableReady();
+        const { rows } = await dbPool.query(
+            `INSERT INTO public.quotes (
+                quote_id, name, email, category, quantity, notes, logo_url, logo_name, status, created_at
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            RETURNING *`,
+            [
+                normalized.quoteId,
+                normalized.name,
+                normalized.email,
+                normalized.category,
+                normalized.quantity,
+                normalized.notes,
+                normalized.logo_url,
+                normalized.logo_name,
+                normalized.status,
+                normalized.createdAt
+            ]
+        );
+        return rows.length > 0 ? mapQuoteRowToRecord(rows[0]) : normalized;
+    }
+
+    if (!IS_SERVERLESS) {
+        const quotes = readJsonArray(QUOTES_FILE, []);
+        quotes.unshift(normalized);
+        writeJsonArray(QUOTES_FILE, quotes);
+    }
+    return normalized;
+}
+
+app.get('/api/quotes', requireAdmin, async (req, res) => {
+    try {
+        const quotes = await listQuotesFromStore();
+        return res.status(200).json(quotes);
+    } catch (error) {
+        console.error('[Supabase Quotes Error] Error en GET /api/quotes:', error);
+        return res.status(500).json({
+            success: false,
+            error: 'No se pudieron consultar las solicitudes de cotización en Supabase.'
+        });
+    }
+});
+
+app.post('/api/quotes', async (req, res) => {
+    try {
+        const { name, email, category, quantity, notes, details, logoDataUrl, logoUrl, logo_url, logoName, logo_name } = req.body || {};
+
+        const cleanName = String(name || '').trim();
+        const cleanEmail = String(email || '').trim();
+        const cleanCategory = String(category || '').trim();
+        const cleanNotes = String(notes || details || '').trim();
+        const parsedQty = Math.max(1, parseInt(quantity, 10) || 1);
+
+        if (!cleanName || !cleanEmail || !cleanCategory || !cleanNotes) {
+            return res.status(400).json({
+                success: false,
+                error: 'Completa nombre, correo, categoría y detalles de tu cotización.'
+            });
+        }
+
+        const quoteId = `COT-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+        const logoResult = await validateAndStoreQuoteLogo({
+            logoDataUrl,
+            logoUrl: logoUrl || logo_url || null,
+            logoName: logoName || logo_name || null,
+            quoteId
+        });
+
+        if (!logoResult.ok) {
+            return res.status(logoResult.status || 400).json({
+                success: false,
+                error: logoResult.error
+            });
+        }
+
+        const savedQuote = await insertQuoteIntoStore({
+            quoteId,
+            name: cleanName,
+            email: cleanEmail,
+            category: cleanCategory,
+            quantity: parsedQty,
+            notes: cleanNotes,
+            logo_url: logoResult.logoUrl,
+            logo_name: logoResult.logoName,
+            status: 'Cotización',
+            createdAt: new Date().toISOString()
+        });
+
+        return res.status(201).json({
+            success: true,
+            quoteId: savedQuote.quoteId,
+            quote: savedQuote
+        });
+    } catch (error) {
+        console.error('[Supabase Quotes Error] Error en POST /api/quotes:', error);
+        return res.status(500).json({
+            success: false,
+            error: 'No se pudo guardar la solicitud de cotización en la base de datos.'
+        });
+    }
 });
 
 // Escuchar únicamente cuando se ejecuta directamente como servidor standalone (Local / EC2)

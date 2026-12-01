@@ -971,6 +971,169 @@ input[type="range"] {
     font-weight: 600;
 }
 
+.quote-feedback.is-error {
+    color: #9b1c1c;
+}
+
+/* Campo opcional de logo/imagen en Solicitar Cotización Especial */
+.quote-upload-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+}
+
+.quote-upload-label {
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink);
+}
+
+.quote-upload-label span {
+    font-weight: 400;
+    color: var(--ink-muted);
+    text-transform: none;
+    letter-spacing: 0.02em;
+}
+
+.quote-upload-dropzone {
+    display: flex;
+    align-items: center;
+    gap: 0.85rem;
+    padding: 0.85rem 1rem;
+    border: 1px dashed rgba(22, 22, 22, 0.24);
+    background: rgba(255, 255, 255, 0.85);
+    cursor: pointer;
+    transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.quote-upload-dropzone:hover,
+.quote-upload-dropzone.is-dragover {
+    border-color: var(--accent-gold);
+    background: #ffffff;
+}
+
+.quote-upload-dropzone.hidden,
+.quote-logo-preview.hidden,
+.quote-logo-error.hidden {
+    display: none;
+}
+
+.quote-upload-icon {
+    width: 34px;
+    height: 34px;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-bone);
+    color: var(--accent-gold);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.95rem;
+    font-weight: 700;
+    flex-shrink: 0;
+}
+
+.quote-upload-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    min-width: 0;
+}
+
+.quote-upload-copy strong {
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--ink);
+}
+
+.quote-upload-copy small {
+    font-size: 0.71rem;
+    color: var(--ink-muted);
+}
+
+.quote-logo-preview {
+    display: flex;
+    align-items: center;
+    gap: 0.8rem;
+    padding: 0.65rem 0.85rem;
+    border: 1px solid var(--border-hairline);
+    background: #ffffff;
+}
+
+.quote-logo-thumb {
+    width: 52px;
+    height: 52px;
+    object-fit: contain;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-bone);
+    padding: 3px;
+    flex-shrink: 0;
+}
+
+.quote-logo-info {
+    display: flex;
+    flex-direction: column;
+    gap: 0.12rem;
+    flex: 1;
+    min-width: 0;
+}
+
+.quote-logo-filename {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.quote-logo-meta {
+    font-size: 0.7rem;
+    color: var(--ink-muted);
+}
+
+.quote-logo-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex-shrink: 0;
+}
+
+.quote-logo-btn {
+    appearance: none;
+    background: transparent;
+    border: 1px solid var(--border-hairline);
+    color: var(--ink);
+    padding: 0.34rem 0.65rem;
+    font-family: var(--font-sans);
+    font-size: 0.68rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+.quote-logo-btn:hover {
+    border-color: var(--ink);
+    background: var(--bg-bone);
+}
+
+.quote-logo-btn-remove:hover {
+    border-color: #9b1c1c;
+    color: #9b1c1c;
+    background: #fdecec;
+}
+
+.quote-logo-error {
+    font-size: 0.75rem;
+    color: #9b1c1c;
+    background: #fdecec;
+    border: 1px solid #e3a2a2;
+    padding: 0.5rem 0.75rem;
+}
+
 @media (max-width: 900px) {
     .ops-grid,
     .form-row-2 {
@@ -982,5 +1145,8 @@ input[type="range"] {
     }
     .tracking-form {
         flex-direction: column;
+    }
+    .quote-logo-preview {
+        flex-wrap: wrap;
     }
 }

@@ -444,36 +444,256 @@ function initHomeEvents() {
         });
     }
 
-    // Formulario de Cotización Especial (POST /api/quotes)
+    // Formulario de Cotización Especial (POST /api/quotes) con imagen/logo opcional
     const quoteForm = document.getElementById('quote-form');
     if (quoteForm) {
+        const QUOTE_MAX_LOGO_BYTES = 5 * 1024 * 1024; // 5 MB
+        const ALLOWED_QUOTE_MIME = new Set([
+            'image/jpeg',
+            'image/jpg',
+            'image/png',
+            'image/webp',
+            'image/svg+xml'
+        ]);
+        const ALLOWED_QUOTE_EXT = /\.(jpe?g|png|webp|svg)$/i;
+
+        const logoInput = document.getElementById('quote-logo-input');
+        const logoDropzone = document.getElementById('quote-logo-dropzone');
+        const logoPreviewWrap = document.getElementById('quote-logo-preview-wrap');
+        const logoThumb = document.getElementById('quote-logo-thumb');
+        const logoFilename = document.getElementById('quote-logo-filename');
+        const logoMeta = document.getElementById('quote-logo-meta');
+        const logoChangeBtn = document.getElementById('quote-logo-change-btn');
+        const logoRemoveBtn = document.getElementById('quote-logo-remove-btn');
+        const logoErrorEl = document.getElementById('quote-logo-error');
+        const quoteSubmitBtn = document.getElementById('quote-submit-btn');
+
+        let quoteLogoState = {
+            dataUrl: null,
+            fileName: null,
+            fileSize: 0,
+            mimeType: null
+        };
+
+        const showQuoteLogoError = (msg) => {
+            if (!logoErrorEl) return;
+            if (!msg) {
+                logoErrorEl.textContent = '';
+                logoErrorEl.classList.add('hidden');
+                return;
+            }
+            logoErrorEl.textContent = msg;
+            logoErrorEl.classList.remove('hidden');
+        };
+
+        const clearQuoteLogo = () => {
+            quoteLogoState = { dataUrl: null, fileName: null, fileSize: 0, mimeType: null };
+            if (logoInput) logoInput.value = '';
+            if (logoThumb) logoThumb.removeAttribute('src');
+            if (logoFilename) logoFilename.textContent = '';
+            if (logoMeta) logoMeta.textContent = '';
+            if (logoPreviewWrap) logoPreviewWrap.classList.add('hidden');
+            if (logoDropzone) logoDropzone.classList.remove('hidden');
+            showQuoteLogoError('');
+        };
+
+        const formatFileSize = (bytes) => {
+            if (bytes < 1024) return `${bytes} B`;
+            if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+            return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+        };
+
+        const optimizeRasterDataUrlIfNeeded = (rawDataUrl, mimeType) => {
+            // Mantener SVG intacto y raster pequeños (< 2.5 MB en base64) intactos para máxima fidelidad
+            if (mimeType === 'image/svg+xml' || rawDataUrl.length <= 2_600_000) {
+                return Promise.resolve(rawDataUrl);
+            }
+            return new Promise((resolve, reject) => {
+                const img = new Image();
+                img.onload = () => {
+                    const maxDim = 1800;
+                    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+                    const w = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+                    const h = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+                    const canvas = document.createElement('canvas');
+                    canvas.width = w;
+                    canvas.height = h;
+                    const ctx = canvas.getContext('2d');
+                    ctx.imageSmoothingEnabled = true;
+                    ctx.imageSmoothingQuality = 'high';
+                    ctx.drawImage(img, 0, 0, w, h);
+                    const outputMime = mimeType === 'image/png' ? 'image/png' : 'image/webp';
+                    const optimized = canvas.toDataURL(outputMime, 0.88);
+                    // Si PNG optimizado sigue muy grande para límite serverless, usar WebP con transparencia
+                    if (optimized.length > 3_200_000) {
+                        resolve(canvas.toDataURL('image/webp', 0.84));
+                    } else {
+                        resolve(optimized);
+                    }
+                };
+                img.onerror = () => reject(new Error('El archivo no es una imagen válida o está dañado.'));
+                img.src = rawDataUrl;
+            });
+        };
+
+        const handleQuoteLogoFile = async (file) => {
+            showQuoteLogoError('');
+            if (!file) return;
+
+            const mime = String(file.type || '').toLowerCase();
+            const validMime = mime ? ALLOWED_QUOTE_MIME.has(mime) : ALLOWED_QUOTE_EXT.test(file.name || '');
+            const validExt = ALLOWED_QUOTE_EXT.test(file.name || '');
+
+            if (!validMime || !validExt) {
+                clearQuoteLogo();
+                showQuoteLogoError('Formato no permitido. Sube únicamente una imagen en formato JPG, JPEG, PNG, WEBP o SVG.');
+                return;
+            }
+
+            if (file.size > QUOTE_MAX_LOGO_BYTES) {
+                clearQuoteLogo();
+                showQuoteLogoError(`La imagen pesa ${formatFileSize(file.size)} y supera el límite máximo permitido de 5 MB.`);
+                return;
+            }
+
+            try {
+                const rawDataUrl = await new Promise((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = (ev) => resolve(String(ev.target.result || ''));
+                    reader.onerror = () => reject(new Error('No se pudo leer el archivo seleccionado.'));
+                    reader.readAsDataURL(file);
+                });
+
+                if (!rawDataUrl.startsWith('data:image/')) {
+                    throw new Error('El archivo seleccionado no es una imagen válida.');
+                }
+
+                // Verificar que imágenes raster realmente decodifiquen como imagen
+                const resolvedMime = mime || (file.name.toLowerCase().endsWith('.svg') ? 'image/svg+xml' : 'image/png');
+                if (resolvedMime !== 'image/svg+xml') {
+                    await new Promise((resolve, reject) => {
+                        const probe = new Image();
+                        probe.onload = resolve;
+                        probe.onerror = () => reject(new Error('El archivo no es una imagen válida o está corrupto.'));
+                        probe.src = rawDataUrl;
+                    });
+                }
+
+                const finalDataUrl = await optimizeRasterDataUrlIfNeeded(rawDataUrl, resolvedMime);
+
+                quoteLogoState = {
+                    dataUrl: finalDataUrl,
+                    fileName: file.name,
+                    fileSize: file.size,
+                    mimeType: resolvedMime
+                };
+
+                if (logoThumb) logoThumb.src = finalDataUrl;
+                if (logoFilename) logoFilename.textContent = file.name;
+                if (logoMeta) logoMeta.textContent = `${formatFileSize(file.size)} • Listo para enviar`;
+                if (logoDropzone) logoDropzone.classList.add('hidden');
+                if (logoPreviewWrap) logoPreviewWrap.classList.remove('hidden');
+            } catch (err) {
+                clearQuoteLogo();
+                showQuoteLogoError(err.message || 'No se pudo procesar la imagen seleccionada.');
+            }
+        };
+
+        if (logoInput) {
+            logoInput.addEventListener('change', (e) => {
+                const file = e.target.files && e.target.files[0];
+                if (file) handleQuoteLogoFile(file);
+            });
+        }
+
+        if (logoChangeBtn && logoInput) {
+            logoChangeBtn.addEventListener('click', () => {
+                logoInput.click();
+            });
+        }
+
+        if (logoRemoveBtn) {
+            logoRemoveBtn.addEventListener('click', () => {
+                clearQuoteLogo();
+            });
+        }
+
+        if (logoDropzone) {
+            ['dragenter', 'dragover'].forEach(evtName => {
+                logoDropzone.addEventListener(evtName, (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    logoDropzone.classList.add('is-dragover');
+                });
+            });
+            ['dragleave', 'drop'].forEach(evtName => {
+                logoDropzone.addEventListener(evtName, (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    logoDropzone.classList.remove('is-dragover');
+                });
+            });
+            logoDropzone.addEventListener('drop', (e) => {
+                const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+                if (file) handleQuoteLogoFile(file);
+            });
+        }
+
         quoteForm.addEventListener('submit', async (e) => {
             e.preventDefault();
             const feedback = document.getElementById('quote-feedback');
+            feedback.classList.remove('is-error');
+            showQuoteLogoError('');
+
             const payload = {
                 name: document.getElementById('quote-name').value.trim(),
                 email: document.getElementById('quote-email').value.trim(),
                 category: document.getElementById('quote-category').value,
                 quantity: Number(document.getElementById('quote-qty').value),
-                notes: document.getElementById('quote-notes').value.trim()
+                notes: document.getElementById('quote-notes').value.trim(),
+                logoDataUrl: quoteLogoState.dataUrl || null,
+                logoName: quoteLogoState.fileName || null
             };
 
+            const originalBtnText = quoteSubmitBtn ? quoteSubmitBtn.textContent : '';
+            if (quoteSubmitBtn) {
+                quoteSubmitBtn.disabled = true;
+                quoteSubmitBtn.textContent = quoteLogoState.dataUrl
+                    ? 'Subiendo imagen y enviando...'
+                    : 'Enviando solicitud...';
+            }
+
             try {
-                const res = await fetch('/api/quotes', {
+                const apiUrl = window.ExodoAuth ? window.ExodoAuth.getApiUrl('/api/quotes') : '/api/quotes';
+                const res = await fetch(apiUrl, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload)
                 });
-                const data = await res.json();
-                feedback.textContent = res.ok
-                    ? `✓ Solicitud registrada con folio ${data.quoteId}. Un asesor revisará tu cotización.`
-                    : '✓ Solicitud guardada en modo local. Nos pondremos en contacto contigo.';
-            } catch (_) {
-                feedback.textContent = '✓ Solicitud recibida. Un asesor revisará tu cotización a la brevedad.';
-            }
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.success) {
+                    feedback.classList.add('is-error');
+                    feedback.textContent = data.error || 'No se pudo registrar la cotización. Intenta nuevamente.';
+                    feedback.classList.remove('hidden');
+                    return;
+                }
 
-            feedback.classList.remove('hidden');
-            quoteForm.reset();
+                feedback.textContent = quoteLogoState.dataUrl
+                    ? `✓ Solicitud registrada con folio ${data.quoteId} (con imagen adjunta). Un asesor revisará tu cotización.`
+                    : `✓ Solicitud registrada con folio ${data.quoteId}. Un asesor revisará tu cotización.`;
+                feedback.classList.remove('hidden');
+                quoteForm.reset();
+                clearQuoteLogo();
+            } catch (_) {
+                feedback.classList.add('is-error');
+                feedback.textContent = 'Error de conexión con el servidor al enviar tu cotización. Verifica tu conexión e intenta de nuevo.';
+                feedback.classList.remove('hidden');
+            } finally {
+                if (quoteSubmitBtn) {
+                    quoteSubmitBtn.disabled = false;
+                    quoteSubmitBtn.textContent = originalBtnText || 'Enviar Solicitud de Cotización →';
+                }
+            }
         });
     }
 }

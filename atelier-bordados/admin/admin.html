@@ -306,6 +306,30 @@
         </div>
     </div>
 
+    <!-- MODAL DE VISOR DE LOGO / IMAGEN DE COTIZACIÓN ESPECIAL -->
+    <div id="quote-logo-modal" class="modal-backdrop is-hidden" hidden>
+        <div class="modal-card quote-lightbox-card" role="dialog" aria-modal="true" aria-labelledby="quote-lightbox-title">
+            <div class="modal-header">
+                <div>
+                    <span class="modal-eyebrow">ARCHIVO DE REFERENCIA • COTIZACIÓN ESPECIAL</span>
+                    <h3 id="quote-lightbox-title">Imagen adjunta</h3>
+                </div>
+                <button type="button" id="btn-close-quote-modal" class="btn-modal-close" aria-label="Cerrar imagen">✕</button>
+            </div>
+            <div class="modal-body quote-lightbox-body">
+                <div class="quote-lightbox-stage">
+                    <img id="quote-lightbox-img" src="" alt="Logo o imagen de referencia de cotización" class="quote-lightbox-img">
+                </div>
+                <div class="quote-lightbox-footer">
+                    <span id="quote-lightbox-meta" class="sub-meta"></span>
+                    <div class="quote-lightbox-actions">
+                        <a id="quote-lightbox-download" href="#" download class="btn-dark" style="text-decoration:none;">Descargar imagen</a>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- NOTIFICACIÓN TOAST -->
     <div id="admin-toast" class="admin-toast is-hidden" hidden></div>
 

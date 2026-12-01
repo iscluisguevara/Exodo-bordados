@@ -92,6 +92,28 @@ CREATE TABLE IF NOT EXISTS public.coupons (
 
 CREATE INDEX IF NOT EXISTS idx_coupons_active ON public.coupons (active);
 
+-- 2C. TABLA DE SOLICITUDES DE COTIZACIÓN ESPECIAL (Con logo o imagen de referencia opcional)
+CREATE TABLE IF NOT EXISTS public.quotes (
+    id BIGSERIAL PRIMARY KEY,
+    quote_id VARCHAR(32) UNIQUE NOT NULL,
+    name VARCHAR(150) NOT NULL,
+    email VARCHAR(255) NOT NULL,
+    category VARCHAR(150) NOT NULL,
+    quantity INTEGER NOT NULL DEFAULT 1,
+    notes TEXT NOT NULL DEFAULT '',
+    logo_url TEXT NULL,
+    logo_name VARCHAR(255) NULL,
+    status VARCHAR(60) NOT NULL DEFAULT 'Cotización',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Migración idempotente en caso de que la tabla ya existiera previamente
+ALTER TABLE public.quotes ADD COLUMN IF NOT EXISTS logo_url TEXT;
+ALTER TABLE public.quotes ADD COLUMN IF NOT EXISTS logo_name VARCHAR(255);
+
+CREATE INDEX IF NOT EXISTS idx_quotes_created_at ON public.quotes (created_at DESC);
+
 -- Seed de cupones iniciales en Supabase
 INSERT INTO public.coupons (
     code,

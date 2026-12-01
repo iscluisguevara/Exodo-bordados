@@ -1061,7 +1061,79 @@ async function deleteCoupon(code) {
     loadAllDashboardData();
 }
 
+function getQuoteDownloadFileName(quote) {
+    const folio = String(quote.quoteId || quote.quote_id || 'cotizacion').replace(/[^a-zA-Z0-9_-]/g, '');
+    const rawName = String(quote.logo_name || quote.logoName || '').trim();
+    if (rawName && /\.[a-z0-9]{2,5}$/i.test(rawName)) {
+        return `${folio}-${rawName.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+    }
+    const url = String(quote.logo_url || quote.logoUrl || '');
+    const mimeMatch = url.match(/^data:image\/([a-z0-9+]+);/i);
+    let ext = 'png';
+    if (mimeMatch) {
+        ext = mimeMatch[1].toLowerCase().includes('svg') ? 'svg' : (mimeMatch[1].toLowerCase() === 'jpeg' ? 'jpg' : mimeMatch[1].toLowerCase());
+    } else if (/\.(jpe?g|png|webp|svg)(?:$|\?)/i.test(url)) {
+        ext = url.match(/\.(jpe?g|png|webp|svg)(?:$|\?)/i)[1].toLowerCase();
+    }
+    return `${folio}-referencia.${ext}`;
+}
+
+function openQuoteLogoModal(quote) {
+    const modal = document.getElementById('quote-logo-modal');
+    const titleEl = document.getElementById('quote-lightbox-title');
+    const imgEl = document.getElementById('quote-lightbox-img');
+    const metaEl = document.getElementById('quote-lightbox-meta');
+    const dlLink = document.getElementById('quote-lightbox-download');
+    const logoUrl = quote.logo_url || quote.logoUrl;
+    if (!modal || !logoUrl) return;
+
+    const fileName = getQuoteDownloadFileName(quote);
+    if (titleEl) titleEl.textContent = `${quote.quoteId || quote.quote_id || 'Cotización'} — ${quote.name || 'Cliente'}`;
+    if (imgEl) imgEl.src = logoUrl;
+    if (metaEl) {
+        metaEl.textContent = `${quote.logo_name || quote.logoName || fileName} • ${quote.category || ''} (${quote.quantity || 1} pzas)`;
+    }
+    if (dlLink) {
+        dlLink.href = logoUrl;
+        dlLink.setAttribute('download', fileName);
+        dlLink.target = /^https?:\/\//i.test(logoUrl) ? '_blank' : '_self';
+        dlLink.rel = 'noopener noreferrer';
+    }
+
+    modal.hidden = false;
+    modal.classList.remove('is-hidden');
+}
+
+function closeQuoteLogoModal() {
+    const modal = document.getElementById('quote-logo-modal');
+    const imgEl = document.getElementById('quote-lightbox-img');
+    if (modal) {
+        modal.classList.add('is-hidden');
+        modal.hidden = true;
+    }
+    if (imgEl) imgEl.removeAttribute('src');
+}
+
+function bindQuoteLogoModalEvents() {
+    if (bindQuoteLogoModalEvents._bound) return;
+    bindQuoteLogoModalEvents._bound = true;
+    const modal = document.getElementById('quote-logo-modal');
+    const closeBtn = document.getElementById('btn-close-quote-modal');
+    if (closeBtn) closeBtn.addEventListener('click', closeQuoteLogoModal);
+    if (modal) {
+        modal.addEventListener('click', (e) => {
+            if (e.target === modal) closeQuoteLogoModal();
+        });
+    }
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && modal && !modal.classList.contains('is-hidden')) {
+            closeQuoteLogoModal();
+        }
+    });
+}
+
 function renderReports(orders, quotes) {
+    bindQuoteLogoModalEvents();
     const prodCounts = {};
     const clientCounts = {};
 
@@ -1081,8 +1153,71 @@ function renderReports(orders, quotes) {
     document.getElementById('report-top-clients').innerHTML =
         Object.entries(clientCounts).map(([k, v]) => `<li><strong>${escapeHtml(k)}</strong>: ${v} pedido(s)</li>`).join('') || '<li>Sin clientes aún</li>';
 
-    document.getElementById('report-quotes-list').innerHTML =
-        quotes.map(q => `<li><strong>${escapeHtml(q.quoteId)}</strong> - ${escapeHtml(q.name)} (${escapeHtml(q.category)}): ${escapeHtml(q.details || q.notes || '')}</li>`).join('') || '<li>Sin cotizaciones especiales</li>';
+    const quotesListEl = document.getElementById('report-quotes-list');
+    if (!quotesListEl) return;
+
+    if (!Array.isArray(quotes) || quotes.length === 0) {
+        quotesListEl.innerHTML = '<li>Sin cotizaciones especiales</li>';
+        return;
+    }
+
+    quotesListEl.innerHTML = quotes.map((q, idx) => {
+        const folio = q.quoteId || q.quote_id || `COT-${idx + 1}`;
+        const logoUrl = q.logo_url || q.logoUrl || null;
+        const logoLabel = q.logo_name || q.logoName || 'Imagen de referencia adjunta';
+        const downloadName = getQuoteDownloadFileName(q);
+        const qtyLabel = q.quantity ? ` • ${Number(q.quantity)} pzas` : '';
+        const dateLabel = q.createdAt || q.created_at ? formatDateTime(q.createdAt || q.created_at) : '';
+
+        const mediaBlock = logoUrl
+            ? `
+                <div class="quote-admin-media">
+                    <img
+                        src="${escapeHtml(logoUrl)}"
+                        alt="Logo adjunto de ${escapeHtml(folio)}"
+                        class="quote-admin-thumb"
+                        data-quote-view-idx="${idx}"
+                        title="Clic para ampliar"
+                    >
+                    <div class="quote-admin-media-info">
+                        <span class="quote-admin-filename">📎 ${escapeHtml(logoLabel)}</span>
+                        <div class="quote-admin-actions">
+                            <button type="button" class="btn-outline" data-quote-view-idx="${idx}">Ver tamaño completo</button>
+                            <a
+                                href="${escapeHtml(logoUrl)}"
+                                download="${escapeHtml(downloadName)}"
+                                class="btn-small"
+                                ${/^https?:\/\//i.test(logoUrl) ? 'target="_blank" rel="noopener noreferrer"' : ''}
+                            >Descargar</a>
+                        </div>
+                    </div>
+                </div>
+            `
+            : '';
+
+        return `
+            <li class="quote-admin-item">
+                <div class="quote-admin-head">
+                    <strong>${escapeHtml(folio)} — ${escapeHtml(q.name || 'Cliente')}</strong>
+                    <span class="quote-admin-meta">${escapeHtml(dateLabel)}</span>
+                </div>
+                <div class="quote-admin-meta">
+                    ${escapeHtml(q.email || '')}${q.category ? ` • ${escapeHtml(q.category)}` : ''}${escapeHtml(qtyLabel)}
+                </div>
+                <div class="quote-admin-notes">${escapeHtml(q.notes || q.details || '')}</div>
+                ${mediaBlock}
+            </li>
+        `;
+    }).join('');
+
+    quotesListEl.querySelectorAll('[data-quote-view-idx]').forEach((el) => {
+        el.addEventListener('click', () => {
+            const idx = Number(el.getAttribute('data-quote-view-idx'));
+            if (!Number.isNaN(idx) && quotes[idx]) {
+                openQuoteLogoModal(quotes[idx]);
+            }
+        });
+    });
 }
 
 function setupForms() {
