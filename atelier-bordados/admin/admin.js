@@ -25,7 +25,8 @@ let adminState = {
     quotes: [],
     stageFilter: 'ALL',
     searchQuery: '',
-    activeModalFolio: null
+    activeModalFolio: null,
+    editingProductId: null
 };
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -776,9 +777,20 @@ function renderProducts(products) {
             <td>${escapeHtml(p.category)}</td>
             <td>$${Number(p.price).toLocaleString()} MXN</td>
             <td>${escapeHtml(p.description || '')}</td>
-            <td><button class="btn-danger" data-del-prod="${escapeHtml(p.id)}" data-del-name="${escapeHtml(p.name)}">Eliminar</button></td>
+            <td>
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                    <button type="button" class="btn-outline" data-edit-prod="${escapeHtml(p.id)}">Editar</button>
+                    <button type="button" class="btn-danger" data-del-prod="${escapeHtml(p.id)}" data-del-name="${escapeHtml(p.name)}">Eliminar</button>
+                </div>
+            </td>
         </tr>
     `).join('');
+
+    tbody.querySelectorAll('[data-edit-prod]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            startEditProduct(btn.getAttribute('data-edit-prod'));
+        });
+    });
 
     tbody.querySelectorAll('[data-del-prod]').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -787,12 +799,56 @@ function renderProducts(products) {
     });
 }
 
+function startEditProduct(id) {
+    const product = adminState.products.find(p => p.id === id);
+    if (!product) return;
+
+    adminState.editingProductId = id;
+    document.getElementById('prod-name').value = product.name || '';
+    document.getElementById('prod-category').value = product.category || 'Impresión digital';
+    document.getElementById('prod-price').value = product.price ?? '';
+    document.getElementById('prod-desc').value = product.description || '';
+    const modelSelect = document.getElementById('prod-model3d');
+    if (modelSelect) modelSelect.value = product.model3d || 'none';
+
+    const form = document.getElementById('product-form');
+    const submitBtn = form?.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.textContent = 'Guardar Cambios';
+
+    if (form && !document.getElementById('btn-cancel-edit-prod')) {
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.id = 'btn-cancel-edit-prod';
+        cancelBtn.className = 'btn-outline';
+        cancelBtn.textContent = 'Cancelar';
+        cancelBtn.addEventListener('click', cancelEditProduct);
+        submitBtn.insertAdjacentElement('afterend', cancelBtn);
+    }
+
+    form?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    showToast(`Editando ${product.name}`);
+}
+
+function cancelEditProduct() {
+    adminState.editingProductId = null;
+    const form = document.getElementById('product-form');
+    if (form) {
+        form.reset();
+        const submitBtn = form.querySelector('button[type="submit"]');
+        if (submitBtn) submitBtn.textContent = '+ Agregar Producto';
+    }
+    const cancelBtn = document.getElementById('btn-cancel-edit-prod');
+    if (cancelBtn) cancelBtn.remove();
+}
+
 async function deleteProduct(id, name) {
     const confirmed = confirm(`¿Estás seguro de que quieres eliminar "${name}"?\nEsta acción no se puede deshacer.`);
     if (!confirmed) return;
 
+    if (adminState.editingProductId === id) cancelEditProduct();
     await apiFetch(`/api/products/${encodeURIComponent(id)}`, { method: 'DELETE' });
     loadAllDashboardData();
+    showToast(`Producto "${name}" eliminado.`);
 }
 
 function renderInventory(inventory) {
@@ -891,24 +947,40 @@ function renderReports(orders, quotes) {
         quotes.map(q => `<li><strong>${escapeHtml(q.quoteId)}</strong> - ${escapeHtml(q.name)} (${escapeHtml(q.category)}): ${escapeHtml(q.details || q.notes || '')}</li>`).join('') || '<li>Sin cotizaciones especiales</li>';
 }
 
-function setupForms() {
-    const productForm = document.getElementById('product-form');
-    const couponForm = document.getElementById('coupon-form');
-
-    if (productForm) {
+if (productForm) {
         productForm.addEventListener('submit', async (e) => {
             e.preventDefault();
-            await apiFetch('/api/products', {
-                method: 'POST',
-                body: JSON.stringify({
-                    name: document.getElementById('prod-name').value.trim(),
-                    category: document.getElementById('prod-category').value,
-                    price: document.getElementById('prod-price').value,
-                    description: document.getElementById('prod-desc').value.trim(),
-                    model3d: document.getElementById('prod-model3d').value
-                })
-            });
-            e.target.reset();
+            const payload = {
+                name: document.getElementById('prod-name').value.trim(),
+                category: document.getElementById('prod-category').value,
+                price: document.getElementById('prod-price').value,
+                description: document.getElementById('prod-desc').value.trim(),
+                model3d: document.getElementById('prod-model3d').value
+            };
+
+            if (adminState.editingProductId) {
+                const res = await apiFetch(`/api/products/${encodeURIComponent(adminState.editingProductId)}`, {
+                    method: 'PUT',
+                    body: JSON.stringify(payload)
+                });
+                if (res.ok) {
+                    cancelEditProduct();
+                    showToast('Producto actualizado correctamente.');
+                } else {
+                    showToast('Error al actualizar el producto.');
+                }
+            } else {
+                const res = await apiFetch('/api/products', {
+                    method: 'POST',
+                    body: JSON.stringify(payload)
+                });
+                if (res.ok) {
+                    e.target.reset();
+                    showToast('Producto agregado correctamente.');
+                } else {
+                    showToast('Error al agregar el producto.');
+                }
+            }
             loadAllDashboardData();
         });
     }
@@ -928,4 +1000,4 @@ function setupForms() {
             loadAllDashboardData();
         });
     }
-}
+

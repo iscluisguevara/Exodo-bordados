@@ -2584,6 +2584,49 @@ app.post('/api/products', requireAdmin, async (req, res) => {
     res.status(201).json(newProduct);
 });
 
+app.put('/api/products/:id', requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    const { name, category, price, description, model3d } = req.body;
+    if (!name || !category || !price) {
+        return res.status(400).json({ error: 'Faltan campos obligatorios' });
+    }
+
+    const updatedProduct = {
+        id,
+        name: String(name).trim(),
+        category: String(category).trim(),
+        price: Number(price),
+        description: String(description || '').trim(),
+        model3d: model3d || 'none'
+    };
+
+    if (dbPool) {
+        try {
+            await ensureProductsTable();
+            const result = await dbPool.query(
+                `UPDATE public.products
+                 SET name = $1, category = $2, price = $3, description = $4, model3d = $5
+                 WHERE id = $6`,
+                [updatedProduct.name, updatedProduct.category, updatedProduct.price, updatedProduct.description, updatedProduct.model3d, id]
+            );
+            if (result.rowCount === 0) {
+                return res.status(404).json({ error: 'Producto no encontrado' });
+            }
+            return res.json(updatedProduct);
+        } catch (err) {
+            console.error('[PUT /api/products Supabase Error]:', err.message);
+            return res.status(500).json({ error: 'Error al actualizar el producto en Supabase' });
+        }
+    }
+
+    const products = readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS);
+    const idx = products.findIndex((p) => p.id === id);
+    if (idx === -1) return res.status(404).json({ error: 'Producto no encontrado' });
+    products[idx] = updatedProduct;
+    writeJsonArray(PRODUCTS_FILE, products);
+    res.json(updatedProduct);
+});
+
 app.delete('/api/products/:id', requireAdmin, async (req, res) => {
     const { id } = req.params;
 
