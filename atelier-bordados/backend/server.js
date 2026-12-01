@@ -2500,38 +2500,114 @@ app.patch('/api/orders/:id/status', requireAdmin, async (req, res) => {
 });
 
 // CRUD de Productos y Servicios (Lectura pública para tienda; escritura protegida para Administrador)
-app.get('/api/products', (req, res) => res.json(readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS)));
+// ============================================================================
+// PRODUCTOS (Supabase PostgreSQL con respaldo local JSON)
+// ============================================================================
+let productsTableReady = false;
 
-app.post('/api/products', requireAdmin, (req, res) => {
-    const products = readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS);
+async function ensureProductsTable() {
+    if (!dbPool || productsTableReady) return;
+    await dbPool.query(`
+        CREATE TABLE IF NOT EXISTS public.products (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            category TEXT NOT NULL,
+            price NUMERIC NOT NULL,
+            description TEXT DEFAULT '',
+            model3d TEXT DEFAULT 'none',
+            created_at TIMESTAMPTZ DEFAULT NOW()
+        );
+    `);
+
+    const { rows } = await dbPool.query('SELECT COUNT(*)::int AS total FROM public.products');
+    if (rows[0].total === 0 && Array.isArray(DEFAULT_PRODUCTS)) {
+        for (const p of DEFAULT_PRODUCTS) {
+            await dbPool.query(
+                `INSERT INTO public.products (id, name, category, price, description, model3d)
+                 VALUES ($1, $2, $3, $4, $5, $6)
+                 ON CONFLICT (id) DO NOTHING`,
+                [p.id, p.name, p.category, Number(p.price), p.description || '', p.model3d || 'none']
+            );
+        }
+    }
+    productsTableReady = true;
+}
+
+app.get('/api/products', async (req, res) => {
+    if (dbPool) {
+        try {
+            await ensureProductsTable();
+            const { rows } = await dbPool.query(
+                'SELECT id, name, category, price, description, model3d FROM public.products ORDER BY created_at ASC, id ASC'
+            );
+            return res.json(rows.map((r) => ({ ...r, price: Number(r.price) })));
+        } catch (err) {
+            console.error('[GET /api/products Supabase Error]:', err.message);
+        }
+    }
+    res.json(readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS));
+});
+
+app.post('/api/products', requireAdmin, async (req, res) => {
     const { name, category, price, description, model3d } = req.body;
-    if (!name || !category || !price) return res.status(400).json({ error: 'Faltan campos obligatorios' });
+    if (!name || !category || !price) {
+        return res.status(400).json({ error: 'Faltan campos obligatorios' });
+    }
+
     const newProduct = {
         id: `PRD-${String(Date.now()).slice(-4)}`,
-        name,
-        category,
+        name: String(name).trim(),
+        category: String(category).trim(),
         price: Number(price),
-        description: description || '',
+        description: String(description || '').trim(),
         model3d: model3d || 'none'
     };
+
+    if (dbPool) {
+        try {
+            await ensureProductsTable();
+            await dbPool.query(
+                `INSERT INTO public.products (id, name, category, price, description, model3d)
+                 VALUES ($1, $2, $3, $4, $5, $6)`,
+                [newProduct.id, newProduct.name, newProduct.category, newProduct.price, newProduct.description, newProduct.model3d]
+            );
+            return res.status(201).json(newProduct);
+        } catch (err) {
+            console.error('[POST /api/products Supabase Error]:', err.message);
+            return res.status(500).json({ error: 'Error al guardar el producto en Supabase' });
+        }
+    }
+
+    const products = readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS);
     products.push(newProduct);
     writeJsonArray(PRODUCTS_FILE, products);
     res.status(201).json(newProduct);
 });
 
-app.put('/api/products/:id', requireAdmin, (req, res) => {
-    const products = readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS);
-    const idx = products.findIndex(p => p.id === req.params.id);
-    if (idx === -1) return res.status(404).json({ error: 'Producto no encontrado' });
-    products[idx] = { ...products[idx], ...req.body, price: Number(req.body.price ?? products[idx].price) };
-    writeJsonArray(PRODUCTS_FILE, products);
-    res.json(products[idx]);
-});
+app.delete('/api/products/:id', requireAdmin, async (req, res) => {
+    const { id } = req.params;
 
-app.delete('/api/products/:id', requireAdmin, (req, res) => {
-    const products = readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS).filter(p => p.id !== req.params.id);
-    writeJsonArray(PRODUCTS_FILE, products);
-    res.json({ success: true });
+    if (dbPool) {
+        try {
+            await ensureProductsTable();
+            const result = await dbPool.query('DELETE FROM public.products WHERE id = $1', [id]);
+            if (result.rowCount === 0) {
+                return res.status(404).json({ error: 'Producto no encontrado' });
+            }
+            return res.json({ ok: true, deletedId: id });
+        } catch (err) {
+            console.error('[DELETE /api/products Supabase Error]:', err.message);
+            return res.status(500).json({ error: 'Error al eliminar el producto en Supabase' });
+        }
+    }
+
+    const products = readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS);
+    const filtered = products.filter((p) => p.id !== id);
+    if (filtered.length === products.length) {
+        return res.status(404).json({ error: 'Producto no encontrado' });
+    }
+    writeJsonArray(PRODUCTS_FILE, filtered);
+    res.json({ ok: true, deletedId: id });
 });
 
 // Inventario (Protegido para Administrador)
