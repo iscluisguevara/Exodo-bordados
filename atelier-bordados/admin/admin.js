@@ -962,10 +962,10 @@ if (productForm) {
 
             try {
                 if (adminState.editingProductId) {
-                    const res = await apiFetch(`/api/products/${encodeURIComponent(adminState.editingProductId)}`, {
-                        method: 'PUT',
-                        body: JSON.stringify(payload)
-                    });
+                const res = await apiFetch(`/api/products/${encodeURIComponent(adminState.editingProductId)}/update`, {
+                    method: 'POST',
+                    body: JSON.stringify(payload)
+                });
                     if (res.ok) {
                         cancelEditProduct();
                         showToast('Producto actualizado correctamente.');

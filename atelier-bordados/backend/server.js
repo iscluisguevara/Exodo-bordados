@@ -2629,6 +2629,7 @@ const updateProductHandler = async (req, res) => {
 
 app.put('/api/products/:id', requireAdmin, updateProductHandler);
 app.patch('/api/products/:id', requireAdmin, updateProductHandler);
+app.post('/api/products/:id/update', requireAdmin, updateProductHandler);
 
 app.delete('/api/products/:id', requireAdmin, async (req, res) => {
     const { id } = req.params;
