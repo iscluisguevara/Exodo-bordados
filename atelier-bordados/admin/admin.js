@@ -14,9 +14,50 @@ const STAGES = [
 ];
 
 const ADMIN_TOKEN_STORAGE_KEY = 'exodo_admin_session_token';
+const SHARED_SESSION_STORAGE_KEY = 'atelier_auth_session';
+const MODAL_DISMISSED_KEY = 'exodo_login_modal_dismissed';
+
+function isAdminRole(role) {
+    const normalized = String(role || '').trim().toLowerCase();
+    return normalized === 'administrador' || normalized === 'admin';
+}
+
+function getApiUrl(endpointPath) {
+    const { protocol, hostname, port } = window.location;
+    if (protocol === 'file:') {
+        return `http://localhost:3000${endpointPath}`;
+    }
+    if ((hostname === 'localhost' || hostname === '127.0.0.1') && port && port !== '3000') {
+        return `http://localhost:3000${endpointPath}`;
+    }
+    return endpointPath;
+}
+
+function getStoredSharedSession() {
+    try {
+        const raw = localStorage.getItem(SHARED_SESSION_STORAGE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.user && parsed.user.email) {
+            return parsed;
+        }
+    } catch (_) {}
+    return null;
+}
+
+function resolveInitialAdminToken() {
+    const directToken = sessionStorage.getItem(ADMIN_TOKEN_STORAGE_KEY);
+    if (directToken) return directToken;
+    const shared = getStoredSharedSession();
+    if (shared && shared.token && isAdminRole(shared.user?.role)) {
+        sessionStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, shared.token);
+        return shared.token;
+    }
+    return null;
+}
 
 let adminState = {
-    token: sessionStorage.getItem(ADMIN_TOKEN_STORAGE_KEY) || null,
+    token: resolveInitialAdminToken(),
     user: null,
     orders: [],
     products: [],
@@ -94,7 +135,7 @@ async function apiFetch(url, options = {}) {
         headers['Authorization'] = `Bearer ${adminState.token}`;
     }
 
-    const response = await fetch(url, {
+    const response = await fetch(getApiUrl(url), {
         ...options,
         headers,
         credentials: 'include'
@@ -102,7 +143,7 @@ async function apiFetch(url, options = {}) {
 
     if (response.status === 401 || response.status === 403) {
         if (!url.includes('/api/admin/login') && !url.includes('/api/admin/session')) {
-            lockAdminPanel('Tu sesión administrativa expiró o no tiene permisos.');
+            denyAdminAccessAndRedirect('Tu sesión administrativa expiró o no tiene permisos. Redirigiendo al inicio...', true);
         }
     }
 
@@ -157,7 +198,7 @@ function setupLoginGate() {
             submitBtn.textContent = 'Verificando credenciales...';
 
             try {
-                const res = await fetch('/api/admin/login', {
+                const res = await fetch(getApiUrl('/api/admin/login'), {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     credentials: 'include',
@@ -165,7 +206,7 @@ function setupLoginGate() {
                 });
                 const data = await res.json().catch(() => ({}));
 
-                if (!res.ok || !data.success || data.user?.role !== 'Administrador') {
+                if (!res.ok || !data.success || !isAdminRole(data.user?.role)) {
                     showLoginError(data.error || 'No fue posible iniciar sesión como Administrador.');
                     return;
                 }
@@ -173,6 +214,11 @@ function setupLoginGate() {
                 adminState.token = data.token;
                 adminState.user = data.user;
                 sessionStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, data.token);
+                localStorage.setItem(SHARED_SESSION_STORAGE_KEY, JSON.stringify({
+                    user: data.user,
+                    token: data.token,
+                    verifiedByServer: true
+                }));
                 loginForm.reset();
 
                 unlockAdminPanel(data.user);
@@ -192,29 +238,116 @@ function setupLoginGate() {
             try {
                 await apiFetch('/api/admin/logout', { method: 'POST' });
             } catch (_) {}
-            lockAdminPanel();
-            showToast('Sesión administrativa cerrada.');
+            sessionStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY);
+            sessionStorage.removeItem(MODAL_DISMISSED_KEY);
+            localStorage.removeItem(SHARED_SESSION_STORAGE_KEY);
+            window.location.href = '../home/index.html';
         });
     }
 }
 
+function denyAdminAccessAndRedirect(message, requireAdminPrompt = false) {
+    adminState.token = null;
+    adminState.user = null;
+    adminState.orders = [];
+    sessionStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY);
+
+    const guardView = document.getElementById('admin-guard-view');
+    const guardEyebrow = document.getElementById('admin-guard-eyebrow');
+    const guardTitle = document.getElementById('admin-guard-title');
+    const guardMsg = document.getElementById('admin-guard-message');
+    const guardActions = document.getElementById('admin-guard-actions');
+    const redirectLink = document.getElementById('admin-guard-redirect-link');
+    const loginView = document.getElementById('admin-login-view');
+    const dashboardView = document.getElementById('admin-dashboard-view');
+    const userBar = document.getElementById('admin-user-bar');
+
+    if (dashboardView) {
+        dashboardView.classList.add('is-hidden');
+        dashboardView.hidden = true;
+    }
+    if (userBar) {
+        userBar.classList.add('is-hidden');
+        userBar.hidden = true;
+    }
+    if (loginView) {
+        loginView.classList.add('is-hidden');
+        loginView.hidden = true;
+    }
+
+    const targetUrl = requireAdminPrompt
+        ? '../home/index.html?auth_required=admin'
+        : '../home/index.html';
+
+    if (guardView) {
+        guardView.hidden = false;
+        guardView.classList.remove('is-hidden');
+    }
+    if (guardEyebrow) guardEyebrow.textContent = 'ACCESO RESTRINGIDO';
+    if (guardTitle) guardTitle.textContent = 'Acceso denegado';
+    if (guardMsg) guardMsg.textContent = message;
+    if (redirectLink) {
+        redirectLink.href = targetUrl;
+        redirectLink.textContent = requireAdminPrompt
+            ? 'Ir al inicio e iniciar sesión →'
+            : 'Volver a la tienda →';
+    }
+    if (guardActions) {
+        guardActions.hidden = false;
+        guardActions.classList.remove('is-hidden');
+    }
+
+    setTimeout(() => {
+        window.location.replace(targetUrl);
+    }, 1600);
+}
+
 async function verifyAdminSessionOnBoot() {
+    const sharedSession = getStoredSharedSession();
+    // Si hay sesión activa en el navegador con rol de cliente (no admin), bloquear inmediatamente
+    if (sharedSession && sharedSession.user && !isAdminRole(sharedSession.user.role) && !adminState.token) {
+        denyAdminAccessAndRedirect(
+            'Tu cuenta tiene rol de cliente y no cuenta con permisos administrativos. Redirigiendo a la tienda...',
+            false
+        );
+        return;
+    }
+
     try {
         const res = await apiFetch('/api/admin/session');
         if (!res.ok) {
-            lockAdminPanel();
+            const isClientSession = Boolean(sharedSession && sharedSession.user && !isAdminRole(sharedSession.user.role));
+            denyAdminAccessAndRedirect(
+                isClientSession
+                    ? 'Acceso denegado. Tu cuenta tiene rol de cliente y no tiene permisos para el panel administrativo. Redirigiendo a la tienda...'
+                    : 'Acceso denegado. Debes iniciar sesión con una cuenta de Administrador. Redirigiendo al inicio...',
+                !isClientSession
+            );
             return;
         }
         const data = await res.json();
-        if (data && data.authenticated && data.user?.role === 'Administrador') {
+        if (data && data.authenticated && isAdminRole(data.user?.role)) {
             adminState.user = data.user;
+            if (adminState.token) {
+                localStorage.setItem(SHARED_SESSION_STORAGE_KEY, JSON.stringify({
+                    user: data.user,
+                    token: adminState.token,
+                    verifiedByServer: true
+                }));
+            }
             unlockAdminPanel(data.user, data.database);
             await loadAllDashboardData();
         } else {
-            lockAdminPanel();
+            denyAdminAccessAndRedirect(
+                'Acceso denegado. Esta sección es exclusiva para Administradores. Redirigiendo al inicio...',
+                true
+            );
         }
     } catch (_) {
-        lockAdminPanel();
+        denyAdminAccessAndRedirect(
+            'No se pudo validar tu sesión administrativa. Redirigiendo al inicio...',
+            true
+        );
     }
 }
 
@@ -235,12 +368,17 @@ function hideLoginError() {
 }
 
 function unlockAdminPanel(user, dbMode) {
+    const guardView = document.getElementById('admin-guard-view');
     const loginView = document.getElementById('admin-login-view');
     const dashboardView = document.getElementById('admin-dashboard-view');
     const userBar = document.getElementById('admin-user-bar');
     const emailPill = document.getElementById('admin-user-email');
     const dbBadge = document.getElementById('admin-db-badge');
 
+    if (guardView) {
+        guardView.classList.add('is-hidden');
+        guardView.hidden = true;
+    }
     if (loginView) {
         loginView.classList.add('is-hidden');
         loginView.hidden = true;

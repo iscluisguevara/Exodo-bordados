@@ -26,8 +26,24 @@
         </div>
     </header>
 
-    <!-- VISTA 1: ACCESO EXCLUSIVO DE ADMINISTRADOR (BLOQUEA EL PANEL SI NO HAY SESIÓN) -->
-    <section id="admin-login-view" class="login-gate-wrapper">
+    <!-- VISTA 0: VERIFICACIÓN DE PERMISOS / ACCESO DENEGADO (PROTEGE EL PANEL ANTE CLIENTES O VISITANTES) -->
+    <section id="admin-guard-view" class="login-gate-wrapper">
+        <div class="login-card" style="text-align: center;">
+            <div class="login-card-header">
+                <span class="login-eyebrow" id="admin-guard-eyebrow">VERIFICANDO SESIÓN</span>
+                <h1 id="admin-guard-title">Validando permisos...</h1>
+                <p id="admin-guard-message">Comprobando tu sesión administrativa con el servidor.</p>
+            </div>
+            <div id="admin-guard-actions" class="is-hidden" hidden style="margin-top: 1.25rem;">
+                <a id="admin-guard-redirect-link" href="../home/index.html" class="btn-login-submit" style="display: inline-block; text-decoration: none; text-align: center;">
+                    Volver al Inicio →
+                </a>
+            </div>
+        </div>
+    </section>
+
+    <!-- VISTA 1: ACCESO EXCLUSIVO DE ADMINISTRADOR (OCULTA POR DEFECTO; RESPALDO SI SE REQUIERE RE-AUTENTICACIÓN) -->
+    <section id="admin-login-view" class="login-gate-wrapper is-hidden" hidden>
         <div class="login-card">
             <div class="login-card-header">
                 <span class="login-eyebrow">ACCESO RESTRINGIDO</span>

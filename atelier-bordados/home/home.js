@@ -48,6 +48,10 @@ document.addEventListener('DOMContentLoaded', () => {
     initHomeDefaultLogo();
     initHomeEvents();
     syncHomeCartBadge();
+    if (window.ExodoAuth) {
+        window.ExodoAuth.renderAllNavbarAuthSlots();
+        window.ExodoAuth.maybeOpenInitialModal();
+    }
     handleResponsiveViewport();
     window.addEventListener('resize', handleResponsiveViewport, { passive: true });
 });

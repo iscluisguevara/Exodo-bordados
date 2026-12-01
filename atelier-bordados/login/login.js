@@ -43,6 +43,15 @@ let selectedPaymentMethod = 'mercadopago';
 let taxRate = 0.16;
 let publicGoogleClientId = null;
 let lastConfirmedOrder = null;
+let pendingPaymentAfterAuth = false;
+
+function isAdminRole(role) {
+    if (window.ExodoAuth && typeof window.ExodoAuth.isAdminRole === 'function') {
+        return window.ExodoAuth.isAdminRole(role);
+    }
+    const normalized = String(role || '').trim().toLowerCase();
+    return normalized === 'administrador' || normalized === 'admin';
+}
 
 document.addEventListener('DOMContentLoaded', async () => {
     await loadPublicConfig();
@@ -301,6 +310,15 @@ function renderCart() {
     }
 
     updateTotalsUI();
+    syncCheckoutSectionsVisibility();
+}
+
+function syncCheckoutSectionsVisibility() {
+    const billingSection = document.getElementById('billing-section');
+    const paymentSection = document.getElementById('payment-section');
+    const shouldShowCheckout = Boolean(authenticatedUser) || cartItems.length > 0;
+    if (billingSection) billingSection.classList.toggle('hidden', !shouldShowCheckout);
+    if (paymentSection) paymentSection.classList.toggle('hidden', !shouldShowCheckout);
 }
 
 function updateTotalsUI() {
@@ -437,6 +455,11 @@ function persistSession(user, token, verifiedByServer) {
         token,
         verifiedByServer
     }));
+    if (isAdminRole(user?.role) && token) {
+        sessionStorage.setItem('exodo_admin_session_token', token);
+    } else {
+        sessionStorage.removeItem('exodo_admin_session_token');
+    }
 }
 
 function showAuthError(message) {
@@ -450,18 +473,28 @@ function showAuthError(message) {
     el.classList.remove('hidden');
 }
 
-function applyAuthenticatedSession(user, verifiedByServer = true, shouldPersist = true) {
+function applyAuthenticatedSession(user, verifiedByServer = true, shouldPersist = true, options = {}) {
+    const { allowAdminRedirect = false } = options || {};
     authenticatedUser = {
         id: user.id || null,
-        name: user.name,
+        name: user.name || user.email.split('@')[0] || 'Cliente',
         email: user.email,
-        role: user.role || 'Cliente',
+        role: String(user.role || 'cliente').trim(),
         billing: user.billing || null,
         googleJwt: user.googleJwt || null
     };
 
     if (shouldPersist) {
         persistSession(authenticatedUser, sessionToken, verifiedByServer);
+    }
+
+    // Si el usuario inicia sesión con rol administrador / admin, redirigir al panel administrativo
+    if (allowAdminRedirect && isAdminRole(authenticatedUser.role)) {
+        if (sessionToken) {
+            sessionStorage.setItem('exodo_admin_session_token', sessionToken);
+        }
+        window.location.href = '../admin/admin.html';
+        return;
     }
 
     document.getElementById('auth-forms-section').classList.add('hidden');
@@ -471,9 +504,10 @@ function applyAuthenticatedSession(user, verifiedByServer = true, shouldPersist 
 
     document.getElementById('user-name-display').textContent = authenticatedUser.name;
     document.getElementById('user-email-display').textContent = authenticatedUser.email;
-    document.getElementById('user-role-badge').textContent = authenticatedUser.role;
+    const displayRole = isAdminRole(authenticatedUser.role) ? 'Administrador' : authenticatedUser.role;
+    document.getElementById('user-role-badge').textContent = displayRole;
     document.getElementById('role-access-note').textContent =
-        ROLE_DESCRIPTIONS[authenticatedUser.role] || ROLE_DESCRIPTIONS.Cliente;
+        ROLE_DESCRIPTIONS[displayRole] || ROLE_DESCRIPTIONS[authenticatedUser.role] || ROLE_DESCRIPTIONS.Cliente;
 
     document.getElementById('auth-status-badge').textContent = verifiedByServer
         ? '✓ SESIÓN VERIFICADA POR SERVIDOR'
@@ -492,6 +526,17 @@ function applyAuthenticatedSession(user, verifiedByServer = true, shouldPersist 
     }
 
     document.getElementById('paypal-email').value = authenticatedUser.email;
+
+    // Si el usuario había intentado pagar antes de iniciar sesión, continuar automáticamente
+    if (pendingPaymentAfterAuth && cartItems.length > 0) {
+        pendingPaymentAfterAuth = false;
+        setTimeout(() => {
+            const confirmBtn = document.getElementById('confirm-production-btn');
+            if (confirmBtn && !confirmBtn.disabled) {
+                confirmBtn.click();
+            }
+        }, 120);
+    }
 }
 
 async function authenticateWithGoogleBackend(authPayload) {
@@ -500,6 +545,7 @@ async function authenticateWithGoogleBackend(authPayload) {
         const response = await fetch(getApiUrl('/api/auth/google'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
             body: JSON.stringify({
                 credential: authPayload.credential,
                 idToken: authPayload.credential
@@ -516,7 +562,7 @@ async function authenticateWithGoogleBackend(authPayload) {
         applyAuthenticatedSession({
             ...data.user,
             googleJwt: authPayload.credential
-        }, true);
+        }, true, true, { allowAdminRedirect: true });
     } catch (_) {
         showAuthError('No se pudo conectar con el servidor para validar la sesión de Google.');
     }
@@ -558,6 +604,7 @@ function initAuthEvents() {
             const res = await fetch(getApiUrl('/api/auth/login'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
                 body: JSON.stringify({ email, password })
             });
             const data = await res.json().catch(() => ({}));
@@ -566,7 +613,7 @@ function initAuthEvents() {
                 return;
             }
             sessionToken = data.token;
-            applyAuthenticatedSession(data.user, true);
+            applyAuthenticatedSession(data.user, true, true, { allowAdminRedirect: true });
         } catch (_) {
             showAuthError('No se pudo conectar con el servidor. Verifica que el backend esté activo.');
         } finally {
@@ -588,6 +635,7 @@ function initAuthEvents() {
             const res = await fetch(getApiUrl('/api/auth/register'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
                 body: JSON.stringify({ name, email, password })
             });
             const data = await res.json().catch(() => ({}));
@@ -596,7 +644,7 @@ function initAuthEvents() {
                 return;
             }
             sessionToken = data.token;
-            applyAuthenticatedSession(data.user, true);
+            applyAuthenticatedSession(data.user, true, true, { allowAdminRedirect: true });
         } catch (_) {
             showAuthError('No se pudo conectar con el servidor para registrar la cuenta.');
         } finally {
@@ -604,15 +652,21 @@ function initAuthEvents() {
         }
     });
 
-    // Cerrar sesión
-    document.getElementById('logout-btn').addEventListener('click', () => {
+    // Cerrar sesión (limpia sesión, token admin, cookie y flag de modal omitido)
+    document.getElementById('logout-btn').addEventListener('click', async () => {
         authenticatedUser = null;
         sessionToken = null;
-        localStorage.removeItem(STORAGE_KEYS.SESSION);
+        pendingPaymentAfterAuth = false;
+        if (window.ExodoAuth) {
+            await window.ExodoAuth.logout({ redirectToHome: false });
+        } else {
+            localStorage.removeItem(STORAGE_KEYS.SESSION);
+            sessionStorage.removeItem('exodo_admin_session_token');
+            sessionStorage.removeItem('exodo_login_modal_dismissed');
+        }
         document.getElementById('verified-user-card').classList.add('hidden');
-        document.getElementById('billing-section').classList.add('hidden');
-        document.getElementById('payment-section').classList.add('hidden');
         document.getElementById('auth-forms-section').classList.remove('hidden');
+        syncCheckoutSectionsVisibility();
     });
 
     // Toggle campos de facturación
@@ -771,10 +825,6 @@ function initPaymentAndCheckoutEvents() {
     confirmBtn.addEventListener('click', async () => {
         showCheckoutError('');
 
-        if (!authenticatedUser) {
-            showCheckoutError('Inicia sesión o regístrate antes de confirmar tu orden.');
-            return;
-        }
         if (cartItems.length === 0) {
             showCheckoutError('Tu carrito está vacío. Agrega al menos una prenda en el Estudio 3D.');
             return;
@@ -783,6 +833,25 @@ function initPaymentAndCheckoutEvents() {
         const billingCheck = collectAndValidateBilling();
         if (!billingCheck.valid) {
             showCheckoutError(billingCheck.error);
+            return;
+        }
+
+        if (!authenticatedUser) {
+            pendingPaymentAfterAuth = true;
+            if (window.ExodoAuth) {
+                window.ExodoAuth.openModal({
+                    mode: 'checkout',
+                    subtitle: 'Inicia sesión o crea tu cuenta para continuar con el pago. Tu carrito y datos se conservan automáticamente.',
+                    onSuccess: (user, token) => {
+                        sessionToken = token || null;
+                        applyAuthenticatedSession(user, true, false, { allowAdminRedirect: true });
+                    }
+                });
+            } else {
+                showCheckoutError('Inicia sesión o regístrate antes de confirmar tu orden.');
+                const authForms = document.getElementById('auth-forms-section');
+                if (authForms) authForms.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
             return;
         }
 

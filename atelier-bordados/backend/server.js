@@ -77,10 +77,15 @@ const ADMIN_PASSWORD_HASH = String(process.env.ADMIN_PASSWORD_HASH || '').trim()
 const ADMIN_COOKIE_NAME = 'exodo_admin_token';
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 horas
 
-const VALID_ROLES = ['Administrador', 'Diseñador', 'Producción', 'Ventas', 'Cliente', 'cliente'];
+const VALID_ROLES = ['Administrador', 'admin', 'Diseñador', 'Producción', 'Ventas', 'Cliente', 'cliente'];
 const NON_ADMIN_ROLES = ['Diseñador', 'Producción', 'Ventas', 'Cliente', 'cliente'];
 const DEFAULT_PUBLIC_ROLE = 'cliente';
 const VALID_PAYMENT_METHODS = ['mercadopago', 'card', 'transfer', 'paypal', 'branch'];
+
+function isAdminRole(role) {
+    const normalized = String(role || '').trim().toLowerCase();
+    return normalized === 'administrador' || normalized === 'admin';
+}
 
 // Etapas oficiales de producción para pedidos
 const PRODUCTION_STAGES = [
@@ -647,7 +652,9 @@ async function saveOrUpdateUser(userObj) {
     const resolvedId = ensureValidUuid(userObj.id);
     const resolvedName = String(userObj.name || userObj.fullName || 'Cliente').trim();
     const resolvedEmail = String(userObj.email || '').trim().toLowerCase();
-    const resolvedRole = userObj.role === 'Administrador' ? 'Administrador' : (userObj.role || DEFAULT_PUBLIC_ROLE);
+    const resolvedRole = isAdminRole(userObj.role)
+        ? String(userObj.role).trim()
+        : (String(userObj.role || '').trim() || DEFAULT_PUBLIC_ROLE);
     const resolvedProvider = userObj.provider || userObj.authProvider || 'local';
     const resolvedAvatar = userObj.avatarUrl || userObj.picture || null;
 
@@ -1173,7 +1180,7 @@ function requireAdmin(req, res, next) {
             error: 'Autenticación de Administrador requerida.'
         });
     }
-    if (decoded.role !== 'Administrador' || decoded.authProvider === 'google') {
+    if (!isAdminRole(decoded.role) || decoded.authProvider === 'google') {
         return res.status(403).json({
             success: false,
             error: 'Acceso denegado. Esta operación requiere rol exclusivo de Administrador.'
@@ -1368,10 +1375,18 @@ app.post('/api/auth/login', async (req, res) => {
 
         const safeUser = sanitizeUser(user);
         const token = createSessionToken(safeUser);
+        const userIsAdmin = isAdminRole(safeUser.role);
+
+        if (userIsAdmin && safeUser.authProvider !== 'google') {
+            setAdminSessionCookie(res, token);
+        } else {
+            clearAdminSessionCookie(res);
+        }
 
         return res.status(200).json({
             success: true,
             verified: true,
+            isAdmin: userIsAdmin,
             token,
             user: safeUser
         });
@@ -1383,6 +1398,17 @@ app.post('/api/auth/login', async (req, res) => {
             details: error.message
         });
     }
+});
+
+/**
+ * 2B-2. CIERRE DE SESIÓN GENERAL (Limpia cookie HttpOnly si existía)
+ */
+app.post('/api/auth/logout', (req, res) => {
+    clearAdminSessionCookie(res);
+    return res.status(200).json({
+        success: true,
+        message: 'Sesión cerrada correctamente.'
+    });
 });
 
 /**
@@ -1464,7 +1490,7 @@ app.post('/api/auth/google', async (req, res) => {
         }
 
         let existingUser = await findUserByEmail(resolvedEmail);
-        if (existingUser && (existingUser.role === 'Administrador' || existingUser.googleOauthDisabled)) {
+        if (existingUser && (isAdminRole(existingUser.role) || existingUser.googleOauthDisabled)) {
             return res.status(403).json({
                 success: false,
                 verified: false,
@@ -2336,7 +2362,7 @@ app.post('/api/admin/login', async (req, res) => {
             });
         }
 
-        if (user.role !== 'Administrador') {
+        if (!isAdminRole(user.role)) {
             return res.status(403).json({
                 success: false,
                 error: 'Acceso denegado. Esta cuenta no posee privilegios de Administrador.'
@@ -2443,7 +2469,7 @@ app.get('/api/orders/:orderId', async (req, res) => {
             const isOwner =
                 String(found.customer_email || '').toLowerCase() ===
                 String(decoded.email || '').toLowerCase();
-            if (decoded.role !== 'Administrador' && !isOwner) {
+            if (!isAdminRole(decoded.role) && !isOwner) {
                 return res.status(403).json({
                     success: false,
                     error: 'No tienes permiso para inspeccionar este pedido.'

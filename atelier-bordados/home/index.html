@@ -8,7 +8,10 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,400&family=Plus+Jakarta+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <!-- Librería Oficial de Google Identity Services -->
+    <script src="https://accounts.google.com/gsi/client" async defer></script>
     <link rel="stylesheet" href="/home/home.css">
+    <link rel="stylesheet" href="../login/auth-modal.css">
     <link rel="stylesheet" href="/footer/footer.css">
 </head>
 <body>
@@ -24,6 +27,7 @@
             <a href="#cotizacion">Cotizar</a>
             <a href="../Models/models.html" class="nav-studio-link">Estudio 3D</a>
             <a href="../login/login.html" class="nav-cta">Mi Pedido →</a>
+            <div id="nav-auth-slot" class="nav-auth-slot"></div>
         </nav>
     </header>
 
@@ -442,6 +446,7 @@
     <!-- Contenedor donde se monta el Footer Legal y de Redes Sociales (/footer/footer.js) -->
     <div id="site-footer-mount"></div>
 
+    <script src="../login/auth-modal.js"></script>
     <script src="home.js"></script>
     <script src="../footer/footer.js"></script>
 </body>

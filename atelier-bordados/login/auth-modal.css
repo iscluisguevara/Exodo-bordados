@@ -1,0 +1,414 @@
+/* ============================================================================
+   EXODO BORDADOS — Modal de Sesión y Controles de Autenticación en Navbar
+   Estética editorial consistente con Home, Estudio 3D y Checkout
+   ============================================================================ */
+
+.nav-auth-slot {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55rem;
+    flex-shrink: 0;
+}
+
+.nav-auth-btn {
+    appearance: none;
+    background: var(--ink, #161616);
+    color: var(--bg-bone, #F6F4EF);
+    border: 1px solid var(--ink, #161616);
+    padding: 0.52rem 1.05rem;
+    font-family: var(--font-sans, 'Plus Jakarta Sans', sans-serif);
+    font-size: 0.72rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    cursor: pointer;
+    min-height: 38px;
+    transition: all 0.25s ease;
+    white-space: nowrap;
+}
+
+.nav-auth-btn:hover {
+    background: var(--accent-gold, #8C6D46);
+    border-color: var(--accent-gold, #8C6D46);
+    color: #fff;
+}
+
+.nav-user-session {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55rem;
+    padding: 0.3rem 0.65rem 0.3rem 0.75rem;
+    border: 1px solid var(--border-hairline, rgba(22, 22, 22, 0.14));
+    background: rgba(255, 255, 255, 0.72);
+    min-height: 38px;
+}
+
+.nav-user-avatar {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: var(--ink, #161616);
+    color: var(--bg-bone, #F6F4EF);
+    font-size: 0.68rem;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    text-transform: uppercase;
+    flex-shrink: 0;
+}
+
+.nav-user-meta {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.15;
+    max-width: 155px;
+}
+
+.nav-user-name {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--ink, #161616);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.nav-user-role {
+    font-size: 0.58rem;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--accent-gold, #8C6D46);
+    font-weight: 600;
+}
+
+.nav-admin-pill {
+    text-decoration: none;
+    background: var(--accent-gold, #8C6D46);
+    color: #fff !important;
+    padding: 0.36rem 0.7rem;
+    font-size: 0.66rem !important;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    min-height: 30px !important;
+    display: inline-flex;
+    align-items: center;
+    transition: opacity 0.2s ease;
+    white-space: nowrap;
+}
+
+.nav-admin-pill:hover {
+    opacity: 0.88;
+    color: #fff !important;
+}
+
+.nav-logout-btn {
+    appearance: none;
+    background: transparent;
+    border: 1px solid rgba(22, 22, 22, 0.22);
+    color: var(--ink-muted, #66635E);
+    padding: 0.32rem 0.65rem;
+    font-family: var(--font-sans, 'Plus Jakarta Sans', sans-serif);
+    font-size: 0.66rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    cursor: pointer;
+    min-height: 30px;
+    transition: all 0.2s ease;
+    white-space: nowrap;
+}
+
+.nav-logout-btn:hover {
+    border-color: #9b2c2c;
+    color: #9b2c2c;
+    background: rgba(155, 44, 44, 0.06);
+}
+
+/* ============================================================================
+   MODAL DE AUTENTICACIÓN EXODO
+   ============================================================================ */
+.exodo-auth-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(18, 17, 15, 0.66);
+    backdrop-filter: blur(5px);
+    z-index: 9999;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1.25rem;
+    animation: exodoFadeIn 0.22s ease;
+}
+
+.exodo-auth-backdrop.hidden {
+    display: none !important;
+}
+
+@keyframes exodoFadeIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
+.exodo-auth-dialog {
+    width: 100%;
+    max-width: 450px;
+    max-height: 92vh;
+    overflow-y: auto;
+    background: var(--bg-bone, #F6F4EF);
+    color: var(--ink, #161616);
+    border: 1px solid rgba(22, 22, 22, 0.16);
+    box-shadow: 0 28px 65px rgba(0, 0, 0, 0.32);
+    padding: 2rem 2rem 1.75rem;
+    position: relative;
+    font-family: var(--font-sans, 'Plus Jakarta Sans', sans-serif);
+}
+
+.exodo-auth-close {
+    position: absolute;
+    top: 1rem;
+    right: 1rem;
+    width: 34px;
+    height: 34px;
+    border: 1px solid rgba(22, 22, 22, 0.16);
+    background: transparent;
+    color: var(--ink, #161616);
+    font-size: 1rem;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.2s ease;
+}
+
+.exodo-auth-close:hover {
+    background: var(--ink, #161616);
+    color: var(--bg-bone, #F6F4EF);
+}
+
+.exodo-auth-eyebrow {
+    font-size: 0.66rem;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: var(--accent-gold, #8C6D46);
+    font-weight: 700;
+    margin-bottom: 0.4rem;
+}
+
+.exodo-auth-title {
+    font-family: var(--font-serif, 'Cormorant Garamond', Georgia, serif);
+    font-size: 2rem;
+    font-weight: 600;
+    line-height: 1.08;
+    margin-bottom: 0.45rem;
+    color: var(--ink, #161616);
+    padding-right: 2rem;
+}
+
+.exodo-auth-subtitle {
+    font-size: 0.82rem;
+    line-height: 1.5;
+    color: var(--ink-muted, #66635E);
+    margin-bottom: 1.25rem;
+}
+
+.exodo-auth-context-banner {
+    background: #efe6d8;
+    border-left: 3px solid var(--accent-gold, #8C6D46);
+    padding: 0.7rem 0.85rem;
+    font-size: 0.76rem;
+    line-height: 1.45;
+    color: #3f311d;
+    margin-bottom: 1.1rem;
+}
+
+.exodo-auth-context-banner.hidden {
+    display: none;
+}
+
+.exodo-auth-tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    border: 1px solid rgba(22, 22, 22, 0.16);
+    margin-bottom: 1.15rem;
+    background: rgba(255, 255, 255, 0.5);
+}
+
+.exodo-auth-tab {
+    appearance: none;
+    border: none;
+    background: transparent;
+    padding: 0.72rem 0.6rem;
+    font-family: inherit;
+    font-size: 0.73rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--ink-muted, #66635E);
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+.exodo-auth-tab.active {
+    background: var(--ink, #161616);
+    color: var(--bg-bone, #F6F4EF);
+}
+
+.exodo-auth-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+}
+
+.exodo-auth-form.hidden {
+    display: none;
+}
+
+.exodo-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.32rem;
+}
+
+.exodo-field label {
+    font-size: 0.7rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--ink, #161616);
+}
+
+.exodo-field input {
+    width: 100%;
+    padding: 0.78rem 0.9rem;
+    border: 1px solid rgba(22, 22, 22, 0.2);
+    background: #ffffff;
+    font-family: inherit;
+    font-size: 0.85rem;
+    color: var(--ink, #161616);
+    outline: none;
+    transition: border-color 0.2s ease;
+}
+
+.exodo-field input:focus {
+    border-color: var(--accent-gold, #8C6D46);
+}
+
+.exodo-auth-submit {
+    width: 100%;
+    margin-top: 0.25rem;
+    padding: 0.88rem 1rem;
+    background: var(--ink, #161616);
+    color: var(--bg-bone, #F6F4EF);
+    border: 1px solid var(--ink, #161616);
+    font-family: inherit;
+    font-size: 0.76rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+    cursor: pointer;
+    transition: all 0.22s ease;
+}
+
+.exodo-auth-submit:hover:not(:disabled) {
+    background: var(--accent-gold, #8C6D46);
+    border-color: var(--accent-gold, #8C6D46);
+}
+
+.exodo-auth-submit:disabled {
+    opacity: 0.6;
+    cursor: wait;
+}
+
+.exodo-auth-error {
+    margin-top: 0.85rem;
+    padding: 0.72rem 0.85rem;
+    background: #fdecec;
+    border: 1px solid #e3a2a2;
+    color: #9b1c1c;
+    font-size: 0.78rem;
+    line-height: 1.4;
+}
+
+.exodo-auth-error.hidden {
+    display: none;
+}
+
+.exodo-auth-divider {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin: 1.1rem 0 0.85rem;
+    color: var(--ink-muted, #66635E);
+    font-size: 0.65rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+}
+
+.exodo-auth-divider::before,
+.exodo-auth-divider::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: rgba(22, 22, 22, 0.14);
+}
+
+.exodo-google-section.hidden {
+    display: none;
+}
+
+.exodo-google-btn-wrap {
+    display: flex;
+    justify-content: center;
+    min-height: 42px;
+}
+
+.exodo-auth-footer {
+    margin-top: 1.2rem;
+    padding-top: 1rem;
+    border-top: 1px solid rgba(22, 22, 22, 0.1);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+.exodo-skip-btn {
+    appearance: none;
+    background: transparent;
+    border: 1px solid rgba(22, 22, 22, 0.25);
+    color: var(--ink, #161616);
+    width: 100%;
+    padding: 0.72rem 1rem;
+    font-family: inherit;
+    font-size: 0.74rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+.exodo-skip-btn:hover {
+    background: rgba(22, 22, 22, 0.06);
+    border-color: var(--ink, #161616);
+}
+
+.exodo-skip-hint {
+    font-size: 0.71rem;
+    color: var(--ink-muted, #66635E);
+    text-align: center;
+}
+
+@media (max-width: 640px) {
+    .exodo-auth-dialog {
+        padding: 1.5rem 1.25rem 1.35rem;
+    }
+    .exodo-auth-title {
+        font-size: 1.65rem;
+    }
+    .nav-user-meta {
+        max-width: 115px;
+    }
+}

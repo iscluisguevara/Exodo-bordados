@@ -57,8 +57,10 @@ html, body {
 
 .nav-links {
     display: flex;
-    gap: 1.6rem;
+    gap: 1.25rem;
     align-items: center;
+    flex-wrap: wrap;
+    justify-content: flex-end;
 }
 
 .nav-links a {

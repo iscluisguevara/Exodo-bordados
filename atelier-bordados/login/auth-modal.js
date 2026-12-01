@@ -1,0 +1,644 @@
+/**
+ * EXODO BORDADOS — Gestor Compartido de Sesión, Roles y Modal de Login
+ * - Evaluador de roles insensible a mayúsculas/minúsculas y espacios (administrador / admin vs cliente)
+ * - Modal inicial sin carrito con opción "Omitir por ahora" (sessionStorage)
+ * - Botón / estado de sesión en la barra superior
+ * - Redirección automática a ../admin/admin.html para administradores
+ * - Gate de inicio de sesión únicamente al momento de pagar / ir al checkout
+ */
+
+(function () {
+    const SESSION_STORAGE_KEY = 'atelier_auth_session';
+    const ADMIN_TOKEN_KEY = 'exodo_admin_session_token';
+    const MODAL_DISMISSED_KEY = 'exodo_login_modal_dismissed';
+
+    let publicConfigPromise = null;
+    let publicGoogleClientId = null;
+    let activeOnSuccess = null;
+    let activeModalMode = 'welcome';
+    let modalMounted = false;
+    let googleRenderedForModal = false;
+
+    function isAdminRole(role) {
+        const normalized = String(role || '').trim().toLowerCase();
+        return normalized === 'administrador' || normalized === 'admin';
+    }
+
+    function getApiUrl(endpointPath) {
+        const { protocol, hostname, port } = window.location;
+        if (protocol === 'file:') {
+            return `http://localhost:3000${endpointPath}`;
+        }
+        if ((hostname === 'localhost' || hostname === '127.0.0.1') && port && port !== '3000') {
+            return `http://localhost:3000${endpointPath}`;
+        }
+        return endpointPath;
+    }
+
+    function getAdminPageUrl() {
+        return '../admin/admin.html';
+    }
+
+    function getHomePageUrl() {
+        return '../home/index.html';
+    }
+
+    function escapeHtml(val) {
+        return String(val ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function getSession() {
+        try {
+            const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            if (parsed && parsed.user && parsed.user.email) {
+                return parsed;
+            }
+        } catch (_) {}
+        return null;
+    }
+
+    function saveSession(user, token, verifiedByServer = true) {
+        const normalizedUser = {
+            id: user.id || null,
+            name: user.name || user.email.split('@')[0] || 'Cliente',
+            email: user.email,
+            role: String(user.role || 'cliente').trim(),
+            provider: user.provider || user.authProvider || 'local',
+            authProvider: user.authProvider || user.provider || 'local',
+            billing: user.billing || null,
+            googleJwt: user.googleJwt || null
+        };
+
+        const payload = {
+            user: normalizedUser,
+            token: token || null,
+            verifiedByServer: Boolean(verifiedByServer)
+        };
+
+        localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
+
+        if (isAdminRole(normalizedUser.role) && token) {
+            sessionStorage.setItem(ADMIN_TOKEN_KEY, token);
+        } else {
+            sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+        }
+
+        renderAllNavbarAuthSlots();
+        window.dispatchEvent(new CustomEvent('exodo:auth-changed', { detail: payload }));
+        return payload;
+    }
+
+    async function logout({ redirectToHome = false } = {}) {
+        localStorage.removeItem(SESSION_STORAGE_KEY);
+        sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+        // Limpiar el flag de "Omitir por ahora" al cerrar sesión
+        sessionStorage.removeItem(MODAL_DISMISSED_KEY);
+
+        try {
+            await fetch(getApiUrl('/api/auth/logout'), {
+                method: 'POST',
+                credentials: 'include'
+            });
+        } catch (_) {}
+
+        renderAllNavbarAuthSlots();
+        window.dispatchEvent(new CustomEvent('exodo:auth-changed', {
+            detail: { user: null, token: null, verifiedByServer: false }
+        }));
+
+        if (redirectToHome) {
+            window.location.href = getHomePageUrl();
+        }
+    }
+
+    function redirectIfAdmin(user, token) {
+        if (!user || !isAdminRole(user.role)) return false;
+        if (token) {
+            sessionStorage.setItem(ADMIN_TOKEN_KEY, token);
+        }
+        window.location.href = getAdminPageUrl();
+        return true;
+    }
+
+    function loadPublicConfig() {
+        if (!publicConfigPromise) {
+            publicConfigPromise = fetch(getApiUrl('/api/config/public'))
+                .then(res => (res.ok ? res.json() : {}))
+                .then(cfg => {
+                    if (
+                        cfg &&
+                        cfg.googleClientId &&
+                        cfg.googleClientId !== 'TU_GOOGLE_CLIENT_ID.apps.googleusercontent.com'
+                    ) {
+                        publicGoogleClientId = cfg.googleClientId;
+                    }
+                    return cfg || {};
+                })
+                .catch(() => ({}));
+        }
+        return publicConfigPromise;
+    }
+
+    function mountModalMarkup() {
+        if (modalMounted || document.getElementById('exodo-auth-modal')) {
+            modalMounted = true;
+            return;
+        }
+
+        const wrapper = document.createElement('div');
+        wrapper.id = 'exodo-auth-modal';
+        wrapper.className = 'exodo-auth-backdrop hidden';
+        wrapper.setAttribute('role', 'dialog');
+        wrapper.setAttribute('aria-modal', 'true');
+        wrapper.setAttribute('aria-labelledby', 'exodo-auth-modal-title');
+        wrapper.innerHTML = `
+            <div class="exodo-auth-dialog">
+                <button type="button" class="exodo-auth-close" id="exodo-modal-close-btn" aria-label="Cerrar">✕</button>
+                <p class="exodo-auth-eyebrow">EXODO BORDADOS • ACCESO</p>
+                <h2 class="exodo-auth-title" id="exodo-auth-modal-title">Iniciar sesión</h2>
+                <p class="exodo-auth-subtitle" id="exodo-auth-modal-subtitle">
+                    Accede a tu cuenta para guardar tus diseños y pedidos, o continúa explorando el catálogo libremente.
+                </p>
+
+                <div id="exodo-modal-context-banner" class="exodo-auth-context-banner hidden"></div>
+
+                <div class="exodo-auth-tabs" role="tablist">
+                    <button type="button" class="exodo-auth-tab active" data-modal-tab="login">Iniciar Sesión</button>
+                    <button type="button" class="exodo-auth-tab" data-modal-tab="register">Crear Cuenta</button>
+                </div>
+
+                <form id="exodo-modal-login-form" class="exodo-auth-form">
+                    <div class="exodo-field">
+                        <label for="exodo-modal-login-email">Correo electrónico</label>
+                        <input type="email" id="exodo-modal-login-email" required placeholder="tu@correo.com" autocomplete="email">
+                    </div>
+                    <div class="exodo-field">
+                        <label for="exodo-modal-login-password">Contraseña</label>
+                        <input type="password" id="exodo-modal-login-password" required placeholder="••••••••" autocomplete="current-password">
+                    </div>
+                    <button type="submit" class="exodo-auth-submit" id="exodo-modal-login-submit">
+                        Iniciar Sesión →
+                    </button>
+                </form>
+
+                <form id="exodo-modal-register-form" class="exodo-auth-form hidden">
+                    <div class="exodo-field">
+                        <label for="exodo-modal-register-name">Nombre completo</label>
+                        <input type="text" id="exodo-modal-register-name" required placeholder="Ej. María González" autocomplete="name">
+                    </div>
+                    <div class="exodo-field">
+                        <label for="exodo-modal-register-email">Correo electrónico</label>
+                        <input type="email" id="exodo-modal-register-email" required placeholder="tu@correo.com" autocomplete="email">
+                    </div>
+                    <div class="exodo-field">
+                        <label for="exodo-modal-register-password">Contraseña (mín. 6 caracteres)</label>
+                        <input type="password" id="exodo-modal-register-password" required minlength="6" placeholder="••••••••" autocomplete="new-password">
+                    </div>
+                    <button type="submit" class="exodo-auth-submit" id="exodo-modal-register-submit">
+                        Crear Cuenta y Continuar →
+                    </button>
+                </form>
+
+                <div id="exodo-modal-error" class="exodo-auth-error hidden" role="alert"></div>
+
+                <div id="exodo-modal-google-section" class="exodo-google-section hidden">
+                    <div class="exodo-auth-divider"><span>O CONTINÚA CON GOOGLE</span></div>
+                    <div id="exodo-modal-google-btn" class="exodo-google-btn-wrap"></div>
+                </div>
+
+                <div class="exodo-auth-footer" id="exodo-modal-footer">
+                    <button type="button" class="exodo-skip-btn" id="exodo-modal-skip-btn">
+                        Omitir por ahora
+                    </button>
+                    <span class="exodo-skip-hint" id="exodo-modal-skip-hint">
+                        Puedes explorar y diseñar tus prendas; solo te pediremos sesión al pagar.
+                    </span>
+                </div>
+            </div>
+        `;
+
+        document.body.appendChild(wrapper);
+        modalMounted = true;
+        bindModalEvents();
+    }
+
+    function showModalError(msg) {
+        const el = document.getElementById('exodo-modal-error');
+        if (!el) return;
+        if (!msg) {
+            el.textContent = '';
+            el.classList.add('hidden');
+            return;
+        }
+        el.textContent = msg;
+        el.classList.remove('hidden');
+    }
+
+    function switchModalTab(mode) {
+        const isRegister = mode === 'register';
+        document.querySelectorAll('.exodo-auth-tab').forEach(tab => {
+            tab.classList.toggle('active', tab.dataset.modalTab === (isRegister ? 'register' : 'login'));
+        });
+        const loginForm = document.getElementById('exodo-modal-login-form');
+        const registerForm = document.getElementById('exodo-modal-register-form');
+        if (loginForm) loginForm.classList.toggle('hidden', isRegister);
+        if (registerForm) registerForm.classList.toggle('hidden', !isRegister);
+        showModalError('');
+    }
+
+    function completeModalAuth(user, token) {
+        const saved = saveSession(user, token, true);
+        // Si es administrador, redirige automáticamente al panel admin
+        if (redirectIfAdmin(saved.user, saved.token)) {
+            return;
+        }
+
+        const callback = activeOnSuccess;
+        closeModal({ markDismissed: false });
+
+        if (typeof callback === 'function') {
+            callback(saved.user, saved.token);
+        }
+    }
+
+    async function handleModalGoogleCredential(response) {
+        if (!response || !response.credential) {
+            showModalError('No se recibió una credencial válida de Google.');
+            return;
+        }
+        showModalError('');
+        try {
+            const res = await fetch(getApiUrl('/api/auth/google'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify({
+                    credential: response.credential,
+                    idToken: response.credential
+                })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.verified || !data.user) {
+                showModalError(data.error || 'No se pudo iniciar sesión con Google.');
+                return;
+            }
+            completeModalAuth({
+                ...data.user,
+                googleJwt: response.credential
+            }, data.token || null);
+        } catch (_) {
+            showModalError('Error de conexión al validar tu cuenta con Google.');
+        }
+    }
+
+    async function ensureModalGoogleButton() {
+        await loadPublicConfig();
+        const section = document.getElementById('exodo-modal-google-section');
+        const container = document.getElementById('exodo-modal-google-btn');
+        if (!section || !container) return;
+
+        if (!publicGoogleClientId) {
+            section.classList.add('hidden');
+            return;
+        }
+
+        section.classList.remove('hidden');
+
+        let attempts = 0;
+        const tryRender = () => {
+            if (window.google && window.google.accounts && window.google.accounts.id) {
+                container.innerHTML = '';
+                window.google.accounts.id.initialize({
+                    client_id: publicGoogleClientId,
+                    callback: handleModalGoogleCredential,
+                    ux_mode: 'popup',
+                    context: 'signin',
+                    auto_prompt: false
+                });
+                window.google.accounts.id.renderButton(container, {
+                    type: 'standard',
+                    shape: 'rectangular',
+                    theme: 'filled_black',
+                    text: 'continue_with',
+                    size: 'large',
+                    logo_alignment: 'left',
+                    width: 340
+                });
+                googleRenderedForModal = true;
+                return;
+            }
+            attempts += 1;
+            if (attempts < 25) {
+                setTimeout(tryRender, 200);
+            }
+        };
+
+        if (!googleRenderedForModal || container.children.length === 0) {
+            tryRender();
+        }
+    }
+
+    function bindModalEvents() {
+        const backdrop = document.getElementById('exodo-auth-modal');
+        const closeBtn = document.getElementById('exodo-modal-close-btn');
+        const skipBtn = document.getElementById('exodo-modal-skip-btn');
+        const loginForm = document.getElementById('exodo-modal-login-form');
+        const registerForm = document.getElementById('exodo-modal-register-form');
+
+        document.querySelectorAll('.exodo-auth-tab').forEach(tab => {
+            tab.addEventListener('click', () => {
+                switchModalTab(tab.dataset.modalTab);
+            });
+        });
+
+        const dismissAction = () => {
+            closeModal({ markDismissed: true });
+        };
+
+        if (closeBtn) closeBtn.addEventListener('click', dismissAction);
+        if (skipBtn) skipBtn.addEventListener('click', dismissAction);
+
+        if (backdrop) {
+            backdrop.addEventListener('click', (e) => {
+                if (e.target === backdrop) {
+                    dismissAction();
+                }
+            });
+        }
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && backdrop && !backdrop.classList.contains('hidden')) {
+                dismissAction();
+            }
+        });
+
+        if (loginForm) {
+            loginForm.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                showModalError('');
+                const email = document.getElementById('exodo-modal-login-email').value.trim();
+                const password = document.getElementById('exodo-modal-login-password').value;
+                const submitBtn = document.getElementById('exodo-modal-login-submit');
+
+                if (!email || !password) {
+                    showModalError('Ingresa tu correo electrónico y contraseña.');
+                    return;
+                }
+
+                if (submitBtn) {
+                    submitBtn.disabled = true;
+                    submitBtn.textContent = 'Verificando...';
+                }
+
+                try {
+                    const res = await fetch(getApiUrl('/api/auth/login'), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        credentials: 'include',
+                        body: JSON.stringify({ email, password })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok || !data.success || !data.user) {
+                        showModalError(data.error || 'Correo o contraseña incorrectos.');
+                        return;
+                    }
+                    loginForm.reset();
+                    completeModalAuth(data.user, data.token || null);
+                } catch (_) {
+                    showModalError('No se pudo conectar con el servidor. Verifica que el backend esté activo.');
+                } finally {
+                    if (submitBtn) {
+                        submitBtn.disabled = false;
+                        submitBtn.textContent = 'Iniciar Sesión →';
+                    }
+                }
+            });
+        }
+
+        if (registerForm) {
+            registerForm.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                showModalError('');
+                const name = document.getElementById('exodo-modal-register-name').value.trim();
+                const email = document.getElementById('exodo-modal-register-email').value.trim();
+                const password = document.getElementById('exodo-modal-register-password').value;
+                const submitBtn = document.getElementById('exodo-modal-register-submit');
+
+                if (!name || !email || !password) {
+                    showModalError('Completa nombre, correo y contraseña.');
+                    return;
+                }
+
+                if (submitBtn) {
+                    submitBtn.disabled = true;
+                    submitBtn.textContent = 'Creando cuenta...';
+                }
+
+                try {
+                    const res = await fetch(getApiUrl('/api/auth/register'), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        credentials: 'include',
+                        body: JSON.stringify({ name, email, password })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok || !data.success || !data.user) {
+                        showModalError(data.error || 'No se pudo crear tu cuenta en la base de datos.');
+                        return;
+                    }
+                    registerForm.reset();
+                    completeModalAuth(data.user, data.token || null);
+                } catch (_) {
+                    showModalError('No se pudo conectar con el servidor para crear tu cuenta.');
+                } finally {
+                    if (submitBtn) {
+                        submitBtn.disabled = false;
+                        submitBtn.textContent = 'Crear Cuenta y Continuar →';
+                    }
+                }
+            });
+        }
+    }
+
+    function openModal(options = {}) {
+        mountModalMarkup();
+        const backdrop = document.getElementById('exodo-auth-modal');
+        const titleEl = document.getElementById('exodo-auth-modal-title');
+        const subtitleEl = document.getElementById('exodo-auth-modal-subtitle');
+        const contextBanner = document.getElementById('exodo-modal-context-banner');
+        const skipBtn = document.getElementById('exodo-modal-skip-btn');
+        const skipHint = document.getElementById('exodo-modal-skip-hint');
+
+        activeModalMode = options.mode || 'login';
+        activeOnSuccess = typeof options.onSuccess === 'function' ? options.onSuccess : null;
+
+        switchModalTab(options.defaultTab === 'register' ? 'register' : 'login');
+        showModalError('');
+
+        if (activeModalMode === 'checkout') {
+            if (titleEl) titleEl.textContent = 'Inicia sesión para continuar al pago';
+            if (subtitleEl) {
+                subtitleEl.textContent = options.subtitle || 'Tu diseño y tu carrito están guardados. Accede o crea tu cuenta para continuar con tu compra.';
+            }
+            if (contextBanner) {
+                contextBanner.textContent = '✓ Tu carrito y personalización se conservan automáticamente al iniciar sesión.';
+                contextBanner.classList.remove('hidden');
+            }
+            if (skipBtn) skipBtn.textContent = 'Volver sin pagar todavía';
+            if (skipHint) skipHint.textContent = 'Puedes seguir editando tus prendas y volver al checkout cuando estés listo.';
+        } else if (activeModalMode === 'admin_required') {
+            if (titleEl) titleEl.textContent = 'Acceso al Panel Administrativo';
+            if (subtitleEl) {
+                subtitleEl.textContent = options.subtitle || 'Inicia sesión con tu cuenta de Administrador para acceder a la consola gerencial.';
+            }
+            if (contextBanner) {
+                contextBanner.textContent = '🔒 La vista de administración está protegida y requiere una cuenta con rol de Administrador.';
+                contextBanner.classList.remove('hidden');
+            }
+            if (skipBtn) skipBtn.textContent = 'Omitir por ahora';
+            if (skipHint) skipHint.textContent = 'Continuar navegando en la tienda.';
+        } else {
+            if (titleEl) titleEl.textContent = options.title || 'Bienvenido a EXODO';
+            if (subtitleEl) {
+                subtitleEl.textContent = options.subtitle || 'Inicia sesión para gestionar tus pedidos o acceder a tu panel, o continúa explorando sin cuenta.';
+            }
+            if (contextBanner) {
+                contextBanner.textContent = '';
+                contextBanner.classList.add('hidden');
+            }
+            if (skipBtn) skipBtn.textContent = 'Omitir por ahora';
+            if (skipHint) skipHint.textContent = 'Puedes explorar y diseñar tus prendas libremente; solo te pediremos sesión al pagar.';
+        }
+
+        if (backdrop) {
+            backdrop.classList.remove('hidden');
+        }
+        ensureModalGoogleButton();
+
+        setTimeout(() => {
+            const emailInput = document.getElementById('exodo-modal-login-email');
+            if (emailInput && options.defaultTab !== 'register') {
+                emailInput.focus();
+            }
+        }, 60);
+    }
+
+    function closeModal({ markDismissed = false } = {}) {
+        const backdrop = document.getElementById('exodo-auth-modal');
+        if (backdrop) {
+            backdrop.classList.add('hidden');
+        }
+        if (markDismissed) {
+            sessionStorage.setItem(MODAL_DISMISSED_KEY, '1');
+        }
+        activeOnSuccess = null;
+        showModalError('');
+    }
+
+    function renderNavbarAuthSlot(container) {
+        if (!container) return;
+        const session = getSession();
+
+        if (!session || !session.user) {
+            container.innerHTML = `
+                <button type="button" class="nav-auth-btn" data-exodo-open-login>Iniciar sesión</button>
+            `;
+            const loginBtn = container.querySelector('[data-exodo-open-login]');
+            if (loginBtn) {
+                loginBtn.addEventListener('click', () => {
+                    openModal({ mode: 'login' });
+                });
+            }
+            return;
+        }
+
+        const user = session.user;
+        const displayName = user.name || user.email;
+        const initial = (displayName.trim()[0] || 'U').toUpperCase();
+        const admin = isAdminRole(user.role);
+        const roleLabel = admin ? 'Administrador' : 'Cliente';
+
+        container.innerHTML = `
+            <div class="nav-user-session" title="${escapeHtml(user.email)} (${escapeHtml(roleLabel)})">
+                <span class="nav-user-avatar" aria-hidden="true">${escapeHtml(initial)}</span>
+                <div class="nav-user-meta">
+                    <span class="nav-user-name">${escapeHtml(displayName)}</span>
+                    <span class="nav-user-role">${escapeHtml(roleLabel)}</span>
+                </div>
+                ${admin ? `<a href="${getAdminPageUrl()}" class="nav-admin-pill">Panel Admin</a>` : ''}
+                <button type="button" class="nav-logout-btn" data-exodo-logout>Cerrar sesión</button>
+            </div>
+        `;
+
+        const logoutBtn = container.querySelector('[data-exodo-logout]');
+        if (logoutBtn) {
+            logoutBtn.addEventListener('click', () => {
+                logout({ redirectToHome: false });
+            });
+        }
+    }
+
+    function renderAllNavbarAuthSlots() {
+        document.querySelectorAll('#nav-auth-slot, [data-exodo-auth-slot]').forEach(renderNavbarAuthSlot);
+    }
+
+    function maybeOpenInitialModal() {
+        const params = new URLSearchParams(window.location.search);
+        const authRequired = params.get('auth_required');
+        const session = getSession();
+
+        if (authRequired === 'admin') {
+            if (window.history && window.history.replaceState) {
+                params.delete('auth_required');
+                const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
+                window.history.replaceState({}, '', cleanUrl);
+            }
+            if (session && session.user && isAdminRole(session.user.role)) {
+                redirectIfAdmin(session.user, session.token);
+                return;
+            }
+            openModal({ mode: 'admin_required' });
+            return;
+        }
+
+        // Si ya hay sesión activa o el usuario ya omitió el modal en esta visita/sesión, no reabrir
+        if (session && session.user) return;
+        if (sessionStorage.getItem(MODAL_DISMISSED_KEY) === '1') return;
+
+        openModal({ mode: 'welcome' });
+    }
+
+    // Sincronizar entre pestañas
+    window.addEventListener('storage', (e) => {
+        if (e.key === SESSION_STORAGE_KEY) {
+            renderAllNavbarAuthSlots();
+        }
+    });
+
+    window.ExodoAuth = {
+        SESSION_STORAGE_KEY,
+        ADMIN_TOKEN_KEY,
+        MODAL_DISMISSED_KEY,
+        isAdminRole,
+        getApiUrl,
+        getAdminPageUrl,
+        getHomePageUrl,
+        getSession,
+        saveSession,
+        logout,
+        redirectIfAdmin,
+        loadPublicConfig,
+        openModal,
+        closeModal,
+        renderNavbarAuthSlot,
+        renderAllNavbarAuthSlots,
+        maybeOpenInitialModal
+    };
+})();

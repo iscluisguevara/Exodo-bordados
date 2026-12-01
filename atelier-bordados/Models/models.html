@@ -8,10 +8,13 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,400&family=Plus+Jakarta+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <!-- Librería Oficial de Google Identity Services -->
+    <script src="https://accounts.google.com/gsi/client" async defer></script>
     <!-- Three.js para Modelos 3D PBR -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
     <link rel="stylesheet" href="/Models/models.css">
+    <link rel="stylesheet" href="../login/auth-modal.css">
     <link rel="stylesheet" href="/footer/footer.css">
 </head>
 <body>
@@ -24,6 +27,7 @@
             <a href="#catalogo-3d" class="active-link">Catálogo 3D (7 Prendas)</a>
             <a href="#estudio-ia">Laboratorio IA</a>
             <a href="../login/login.html" class="nav-cta" id="nav-cart-cta">Mi Carrito (0) →</a>
+            <div id="nav-auth-slot" class="nav-auth-slot"></div>
         </nav>
     </header>
 
@@ -302,6 +306,7 @@
     <!-- Contenedor donde se monta el Footer Legal y de Redes Sociales (/footer/footer.js) -->
     <div id="site-footer-mount"></div>
 
+    <script src="../login/auth-modal.js"></script>
     <script src="models.js"></script>
     <script src="../footer/footer.js"></script>
 </body>

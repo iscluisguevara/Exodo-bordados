@@ -2001,6 +2001,9 @@ function initUIEvents() {
     }
 
     updateNavbarCartBadge();
+    if (window.ExodoAuth) {
+        window.ExodoAuth.renderAllNavbarAuthSlots();
+    }
 
     let addedCurrentItem = false;
     const addToCartBtn = document.getElementById('add-to-cart-btn');
@@ -2023,9 +2026,24 @@ function initUIEvents() {
         const currentCart = getCartItems();
         if (!addedCurrentItem || currentCart.length === 0) {
             addCurrentOrderToCart();
+            addedCurrentItem = true;
         } else {
             localStorage.setItem('atelier_custom_order', JSON.stringify(orderState));
         }
+
+        // Exigir inicio de sesión solo al momento de ir al checkout / pagar, preservando el carrito y diseño
+        const activeSession = window.ExodoAuth ? window.ExodoAuth.getSession() : null;
+        if (!activeSession && window.ExodoAuth) {
+            window.ExodoAuth.openModal({
+                mode: 'checkout',
+                subtitle: 'Tu diseño y tu carrito están guardados. Inicia sesión o crea tu cuenta para ir al checkout y pagar.',
+                onSuccess: () => {
+                    window.location.href = '../login/login.html';
+                }
+            });
+            return;
+        }
+
         window.location.href = '../login/login.html';
     });
 }
