@@ -210,15 +210,18 @@ ALTER TABLE public.inventory_materials ADD COLUMN IF NOT EXISTS stock INTEGER NO
 ALTER TABLE public.inventory_materials ADD COLUMN IF NOT EXISTS min_stock INTEGER NOT NULL DEFAULT 5;
 ALTER TABLE public.inventory_materials ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
--- Seed inicial seguro de materiales de taller
-INSERT INTO public.inventory_materials (id, name, category, unit, stock, min_stock) VALUES
-    ('MAT-01', 'Conos de Hilo Bordado Rayón (Surtido)', 'Bordado', 'conos', 60, 15),
-    ('MAT-02', 'Tinta DTF / Sublimación CMYK + Blanco', 'Impresión digital', 'litros', 12, 4),
-    ('MAT-03', 'Vinil Textil Termoadhesivo PU', 'Impresión digital', 'metros', 45, 15),
-    ('MAT-04', 'Papel Transfer / Film DTF A3', 'Impresión digital', 'pzas', 180, 40),
-    ('MAT-05', 'Rollo Lona Frontlit 13 oz', 'Lonas publicitarias', 'rollos', 10, 3),
-    ('MAT-06', 'Entretela / Backing para Bordado', 'Bordado', 'metros', 35, 10)
-ON CONFLICT (id) DO NOTHING;
+-- Seed inicial seguro de materiales de taller (solo si la tabla está vacía, usando IDs reales de la BD)
+INSERT INTO public.inventory_materials (name, category, unit, stock, min_stock)
+SELECT v.name, v.category, v.unit, v.stock, v.min_stock
+FROM (VALUES
+    ('Conos de Hilo Bordado Rayón (Surtido)', 'Bordado', 'conos', 60, 15),
+    ('Tinta DTF / Sublimación CMYK + Blanco', 'Impresión digital', 'litros', 12, 4),
+    ('Vinil Textil Termoadhesivo PU', 'Impresión digital', 'metros', 45, 15),
+    ('Papel Transfer / Film DTF A3', 'Impresión digital', 'pzas', 180, 40),
+    ('Rollo Lona Frontlit 13 oz', 'Lonas publicitarias', 'rollos', 10, 3),
+    ('Entretela / Backing para Bordado', 'Bordado', 'metros', 35, 10)
+) AS v(name, category, unit, stock, min_stock)
+WHERE NOT EXISTS (SELECT 1 FROM public.inventory_materials LIMIT 1);
 
 -- Seed de cupones iniciales en Supabase
 INSERT INTO public.coupons (

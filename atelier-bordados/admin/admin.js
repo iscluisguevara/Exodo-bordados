@@ -1311,39 +1311,96 @@ function renderInventory(materials = [], products = [], lowStockAlerts = []) {
     }
 }
 
+function recomputeLocalLowStockAlerts() {
+    const prodAlerts = (adminState.inventoryProducts || [])
+        .filter(p => p.is_active !== false && Number(p.stock) <= Number(p.min_stock ?? p.minStock ?? 5))
+        .map(p => ({
+            type: 'product',
+            id: p.id,
+            name: p.name,
+            category: p.category,
+            stock: Number(p.stock),
+            min_stock: Number(p.min_stock ?? p.minStock ?? 5),
+            unit: 'pzas'
+        }));
+    const matAlerts = (adminState.inventory || [])
+        .filter(m => Number(m.stock) <= Number(m.min_stock ?? m.minStock ?? 5))
+        .map(m => ({
+            type: 'material',
+            id: m.id,
+            name: m.name || m.item,
+            category: m.category,
+            stock: Number(m.stock),
+            min_stock: Number(m.min_stock ?? m.minStock ?? 5),
+            unit: m.unit || 'pzas'
+        }));
+    adminState.lowStockAlerts = [...prodAlerts, ...matAlerts];
+}
+
 async function adjustProductStock(id, payload) {
+    if (payload.stock !== undefined && (!Number.isFinite(Number(payload.stock)) || Number(payload.stock) < 0)) {
+        showToast('Ingresa un número de stock válido (0 o mayor).', 4000);
+        return;
+    }
     try {
         const res = await apiFetch(`/api/admin/inventory/products/${encodeURIComponent(id)}/stock`, {
             method: 'PATCH',
             body: JSON.stringify(payload)
         });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.success) {
-            showToast(data.error || 'No se pudo actualizar el stock del producto.', 4500);
+        if (!res.ok || !data.success || !data.product) {
+            console.error('[PATCH /api/admin/inventory/products/:id/stock Error]:', res.status, data);
+            showToast(data.error || `Error HTTP ${res.status} al guardar stock en Supabase.`, 5000);
+            renderInventory(adminState.inventory, adminState.inventoryProducts, adminState.lowStockAlerts);
             return;
         }
-        await loadAllDashboardData();
-        showToast(`Stock de ${data.product?.name || id}: ${data.product?.stock} pzas.`);
-    } catch (_) {
-        showToast('Error de conexión al actualizar stock de producto.');
+
+        // Actualizar la fila en memoria con el registro real devuelto por Supabase (RETURNING *)
+        const pIdx = (adminState.inventoryProducts || []).findIndex(p => String(p.id) === String(data.product.id));
+        if (pIdx !== -1) adminState.inventoryProducts[pIdx] = data.product;
+        const catIdx = (adminState.products || []).findIndex(p => String(p.id) === String(data.product.id));
+        if (catIdx !== -1) adminState.products[catIdx] = data.product;
+
+        recomputeLocalLowStockAlerts();
+        renderKPIs();
+        renderProducts(adminState.products);
+        renderInventory(adminState.inventory, adminState.inventoryProducts, adminState.lowStockAlerts);
+        showToast(`Stock guardado en Supabase — ${data.product.name}: ${data.product.stock} pzas.`);
+    } catch (err) {
+        console.error('[adjustProductStock Network Error]:', err);
+        showToast('Error de conexión al actualizar stock de producto.', 4500);
     }
 }
 
 async function adjustMaterialStock(id, payload) {
+    if (payload.stock !== undefined && (!Number.isFinite(Number(payload.stock)) || Number(payload.stock) < 0)) {
+        showToast('Ingresa un número de stock válido (0 o mayor).', 4000);
+        return;
+    }
     try {
         const res = await apiFetch(`/api/admin/inventory/materials/${encodeURIComponent(id)}/stock`, {
             method: 'PATCH',
             body: JSON.stringify(payload)
         });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.success) {
-            showToast(data.error || 'No se pudo actualizar el stock del material.', 4500);
+        if (!res.ok || !data.success || !data.material) {
+            console.error('[PATCH /api/admin/inventory/materials/:id/stock Error]:', res.status, data);
+            showToast(data.error || `Error HTTP ${res.status} al guardar stock en Supabase.`, 5000);
+            renderInventory(adminState.inventory, adminState.inventoryProducts, adminState.lowStockAlerts);
             return;
         }
-        await loadAllDashboardData();
-        showToast(`Stock de ${data.material?.name || id}: ${data.material?.stock} ${data.material?.unit || ''}.`);
-    } catch (_) {
-        showToast('Error de conexión al actualizar stock de material.');
+
+        // Actualizar la fila en memoria con el registro real devuelto por Supabase (RETURNING *)
+        const mIdx = (adminState.inventory || []).findIndex(m => String(m.id) === String(data.material.id));
+        if (mIdx !== -1) adminState.inventory[mIdx] = data.material;
+
+        recomputeLocalLowStockAlerts();
+        renderKPIs();
+        renderInventory(adminState.inventory, adminState.inventoryProducts, adminState.lowStockAlerts);
+        showToast(`Stock guardado en Supabase — ${data.material.name}: ${data.material.stock} ${data.material.unit || ''}.`);
+    } catch (err) {
+        console.error('[adjustMaterialStock Network Error]:', err);
+        showToast('Error de conexión al actualizar stock de material.', 4500);
     }
 }
 

@@ -3226,10 +3226,9 @@ async function ensureInventoryMaterialsTable() {
             if (rows[0].total === 0) {
                 for (const m of DEFAULT_INVENTORY_MATERIALS) {
                     await dbPool.query(
-                        `INSERT INTO public.inventory_materials (id, name, category, unit, stock, min_stock)
-                         VALUES ($1::text, $2::text, $3::text, $4::text, $5::int, $6::int)
-                         ON CONFLICT (id) DO NOTHING`,
-                        [m.id, m.name, m.category, m.unit, Number(m.stock) || 0, Number(m.min_stock) || 5]
+                        `INSERT INTO public.inventory_materials (name, category, unit, stock, min_stock)
+                         VALUES ($1::text, $2::text, $3::text, $4::int, $5::int)`,
+                        [m.name, m.category, m.unit, Number(m.stock) || 0, Number(m.min_stock) || 5]
                     );
                 }
             }
@@ -3648,21 +3647,20 @@ app.delete('/api/products/:id', requireRole(['Administrador']), deleteProductHan
  */
 app.get('/api/admin/inventory', requireRole(['Administrador', 'Producción', 'Ventas']), async (req, res) => {
     try {
-        let products = [];
-        let materials = [];
-
-        if (IS_SUPABASE_CONFIGURED && dbPool) {
-            await Promise.all([ensureProductsTable(), ensureInventoryMaterialsTable()]);
-            const [prodRes, matRes] = await Promise.all([
-                dbPool.query('SELECT * FROM public.products ORDER BY created_at ASC, id ASC'),
-                dbPool.query('SELECT * FROM public.inventory_materials ORDER BY created_at ASC, id ASC')
-            ]);
-            products = prodRes.rows.map(mapProductRow);
-            materials = matRes.rows.map(mapMaterialRow);
-        } else {
-            products = readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS).map(mapProductRow);
-            materials = readJsonArray(INVENTORY_FILE, DEFAULT_INVENTORY_MATERIALS).map(mapMaterialRow);
+        if (!IS_SUPABASE_CONFIGURED || !dbPool) {
+            return res.status(503).json({
+                success: false,
+                error: 'Base de datos Supabase no configurada en el servidor.'
+            });
         }
+
+        await Promise.all([ensureProductsTable(), ensureInventoryMaterialsTable()]);
+        const [prodRes, matRes] = await Promise.all([
+            dbPool.query('SELECT * FROM public.products ORDER BY created_at ASC, id ASC'),
+            dbPool.query('SELECT * FROM public.inventory_materials ORDER BY id ASC')
+        ]);
+        const products = prodRes.rows.map(mapProductRow);
+        const materials = matRes.rows.map(mapMaterialRow);
 
         const lowStockAlerts = [
             ...products
@@ -3697,7 +3695,7 @@ app.get('/api/admin/inventory', requireRole(['Administrador', 'Producción', 'Ve
         });
     } catch (err) {
         console.error('[GET /api/admin/inventory Error]:', err);
-        return res.status(500).json({ success: false, error: err.message || 'No se pudo consultar el inventario.' });
+        return res.status(500).json({ success: false, error: err.message || 'No se pudo consultar el inventario en Supabase.' });
     }
 });
 
@@ -3740,56 +3738,53 @@ app.patch('/api/admin/inventory/products/:id/stock', requireRole(['Administrador
         const hasMinStock = req.body?.min_stock !== undefined || req.body?.minStock !== undefined;
         const parsedMinStock = hasMinStock ? Math.max(0, parseInt(req.body.min_stock ?? req.body.minStock, 10) || 0) : null;
 
-        if (IS_SUPABASE_CONFIGURED && dbPool) {
-            await ensureProductsTable();
-            let rows;
-            if (adj.mode === 'delta') {
-                const sql = hasMinStock
-                    ? `UPDATE public.products
-                       SET stock = GREATEST(stock + $1::int, 0), min_stock = $2::int, updated_at = NOW()
-                       WHERE id::text = $3::text
-                       RETURNING *`
-                    : `UPDATE public.products
-                       SET stock = GREATEST(stock + $1::int, 0), updated_at = NOW()
-                       WHERE id::text = $2::text
-                       RETURNING *`;
-                const params = hasMinStock ? [adj.value, parsedMinStock, id] : [adj.value, id];
-                ({ rows } = await dbPool.query(sql, params));
-            } else {
-                const sql = hasMinStock
-                    ? `UPDATE public.products
-                       SET stock = GREATEST($1::int, 0), min_stock = $2::int, updated_at = NOW()
-                       WHERE id::text = $3::text
-                       RETURNING *`
-                    : `UPDATE public.products
-                       SET stock = GREATEST($1::int, 0), updated_at = NOW()
-                       WHERE id::text = $2::text
-                       RETURNING *`;
-                const params = hasMinStock ? [adj.value, parsedMinStock, id] : [adj.value, id];
-                ({ rows } = await dbPool.query(sql, params));
-            }
-
-            if (rows.length === 0) {
-                return res.status(404).json({ success: false, error: 'Producto no encontrado.' });
-            }
-            const product = mapProductRow(rows[0]);
-            return res.status(200).json({
-                success: true,
-                product,
-                lowStock: product.stock <= product.min_stock
+        if (!IS_SUPABASE_CONFIGURED || !dbPool) {
+            return res.status(503).json({
+                success: false,
+                error: 'Base de datos Supabase no configurada en el servidor.'
             });
         }
 
-        const products = readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS).map(mapProductRow);
-        const idx = products.findIndex(p => p.id === id);
-        if (idx === -1) return res.status(404).json({ success: false, error: 'Producto no encontrado.' });
-        products[idx].stock = adj.mode === 'delta'
-            ? Math.max(0, Number(products[idx].stock || 0) + adj.value)
-            : Math.max(0, adj.value);
-        if (hasMinStock) products[idx].min_stock = parsedMinStock;
-        products[idx].updated_at = new Date().toISOString();
-        writeJsonArray(PRODUCTS_FILE, products);
-        return res.status(200).json({ success: true, product: products[idx], lowStock: products[idx].stock <= products[idx].min_stock });
+        await ensureProductsTable();
+        let result;
+        if (adj.mode === 'delta') {
+            const sql = hasMinStock
+                ? `UPDATE public.products
+                   SET stock = GREATEST(stock + $1::int, 0), min_stock = $2::int, updated_at = NOW()
+                   WHERE id::text = $3::text
+                   RETURNING *`
+                : `UPDATE public.products
+                   SET stock = GREATEST(stock + $1::int, 0), updated_at = NOW()
+                   WHERE id::text = $2::text
+                   RETURNING *`;
+            const params = hasMinStock ? [adj.value, parsedMinStock, id] : [adj.value, id];
+            result = await dbPool.query(sql, params);
+        } else {
+            const sql = hasMinStock
+                ? `UPDATE public.products
+                   SET stock = GREATEST($1::int, 0), min_stock = $2::int, updated_at = NOW()
+                   WHERE id::text = $3::text
+                   RETURNING *`
+                : `UPDATE public.products
+                   SET stock = GREATEST($1::int, 0), updated_at = NOW()
+                   WHERE id::text = $2::text
+                   RETURNING *`;
+            const params = hasMinStock ? [adj.value, parsedMinStock, id] : [adj.value, id];
+            result = await dbPool.query(sql, params);
+        }
+
+        if (result.rowCount === 0 || !result.rows || result.rows.length === 0) {
+            return res.status(404).json({
+                success: false,
+                error: 'Registro no encontrado en base de datos'
+            });
+        }
+        const product = mapProductRow(result.rows[0]);
+        return res.status(200).json({
+            success: true,
+            product,
+            lowStock: product.stock <= product.min_stock
+        });
     } catch (err) {
         console.error('[PATCH /api/admin/inventory/products/:id/stock Error]:', err);
         return res.status(500).json({ success: false, error: err.message || 'No se pudo actualizar el stock del producto.' });
@@ -3810,56 +3805,53 @@ const updateMaterialStockHandler = async (req, res) => {
         const hasMinStock = req.body?.min_stock !== undefined || req.body?.minStock !== undefined;
         const parsedMinStock = hasMinStock ? Math.max(0, parseInt(req.body.min_stock ?? req.body.minStock, 10) || 0) : null;
 
-        if (IS_SUPABASE_CONFIGURED && dbPool) {
-            await ensureInventoryMaterialsTable();
-            let rows;
-            if (adj.mode === 'delta') {
-                const sql = hasMinStock
-                    ? `UPDATE public.inventory_materials
-                       SET stock = GREATEST(stock + $1::int, 0), min_stock = $2::int, updated_at = NOW()
-                       WHERE id::text = $3::text
-                       RETURNING *`
-                    : `UPDATE public.inventory_materials
-                       SET stock = GREATEST(stock + $1::int, 0), updated_at = NOW()
-                       WHERE id::text = $2::text
-                       RETURNING *`;
-                const params = hasMinStock ? [adj.value, parsedMinStock, id] : [adj.value, id];
-                ({ rows } = await dbPool.query(sql, params));
-            } else {
-                const sql = hasMinStock
-                    ? `UPDATE public.inventory_materials
-                       SET stock = GREATEST($1::int, 0), min_stock = $2::int, updated_at = NOW()
-                       WHERE id::text = $3::text
-                       RETURNING *`
-                    : `UPDATE public.inventory_materials
-                       SET stock = GREATEST($1::int, 0), updated_at = NOW()
-                       WHERE id::text = $2::text
-                       RETURNING *`;
-                const params = hasMinStock ? [adj.value, parsedMinStock, id] : [adj.value, id];
-                ({ rows } = await dbPool.query(sql, params));
-            }
-
-            if (rows.length === 0) {
-                return res.status(404).json({ success: false, error: 'Material no encontrado.' });
-            }
-            const material = mapMaterialRow(rows[0]);
-            return res.status(200).json({
-                success: true,
-                material,
-                lowStock: material.stock <= material.min_stock
+        if (!IS_SUPABASE_CONFIGURED || !dbPool) {
+            return res.status(503).json({
+                success: false,
+                error: 'Base de datos Supabase no configurada en el servidor.'
             });
         }
 
-        const materials = readJsonArray(INVENTORY_FILE, DEFAULT_INVENTORY_MATERIALS).map(mapMaterialRow);
-        const idx = materials.findIndex(m => m.id === id);
-        if (idx === -1) return res.status(404).json({ success: false, error: 'Material no encontrado.' });
-        materials[idx].stock = adj.mode === 'delta'
-            ? Math.max(0, Number(materials[idx].stock || 0) + adj.value)
-            : Math.max(0, adj.value);
-        if (hasMinStock) materials[idx].min_stock = parsedMinStock;
-        materials[idx].updated_at = new Date().toISOString();
-        writeJsonArray(INVENTORY_FILE, materials);
-        return res.status(200).json({ success: true, material: materials[idx], lowStock: materials[idx].stock <= materials[idx].min_stock });
+        await ensureInventoryMaterialsTable();
+        let result;
+        if (adj.mode === 'delta') {
+            const sql = hasMinStock
+                ? `UPDATE public.inventory_materials
+                   SET stock = GREATEST(stock + $1::int, 0), min_stock = $2::int, updated_at = NOW()
+                   WHERE id::text = $3::text
+                   RETURNING *`
+                : `UPDATE public.inventory_materials
+                   SET stock = GREATEST(stock + $1::int, 0), updated_at = NOW()
+                   WHERE id::text = $2::text
+                   RETURNING *`;
+            const params = hasMinStock ? [adj.value, parsedMinStock, id] : [adj.value, id];
+            result = await dbPool.query(sql, params);
+        } else {
+            const sql = hasMinStock
+                ? `UPDATE public.inventory_materials
+                   SET stock = GREATEST($1::int, 0), min_stock = $2::int, updated_at = NOW()
+                   WHERE id::text = $3::text
+                   RETURNING *`
+                : `UPDATE public.inventory_materials
+                   SET stock = GREATEST($1::int, 0), updated_at = NOW()
+                   WHERE id::text = $2::text
+                   RETURNING *`;
+            const params = hasMinStock ? [adj.value, parsedMinStock, id] : [adj.value, id];
+            result = await dbPool.query(sql, params);
+        }
+
+        if (result.rowCount === 0 || !result.rows || result.rows.length === 0) {
+            return res.status(404).json({
+                success: false,
+                error: 'Registro no encontrado en base de datos'
+            });
+        }
+        const material = mapMaterialRow(result.rows[0]);
+        return res.status(200).json({
+            success: true,
+            material,
+            lowStock: material.stock <= material.min_stock
+        });
     } catch (err) {
         console.error('[PATCH /api/admin/inventory/materials/:id/stock Error]:', err);
         return res.status(500).json({ success: false, error: err.message || 'No se pudo actualizar el stock del material.' });
@@ -3879,85 +3871,72 @@ app.post('/api/admin/inventory/materials', requireRole(['Administrador', 'Produc
             return res.status(400).json({ success: false, error: 'El nombre del material es obligatorio.' });
         }
 
-        const newMaterial = mapMaterialRow({
-            id: `MAT-${Date.now().toString().slice(-6)}`,
-            name: String(name).trim(),
-            category: String(category || 'Insumos de taller').trim(),
-            unit: String(unit || 'pzas').trim(),
-            stock: Math.max(0, parseInt(stock ?? 0, 10) || 0),
-            min_stock: Math.max(0, parseInt(min_stock ?? minStock ?? 5, 10) || 5),
-            updated_at: new Date().toISOString()
-        });
-
-        if (IS_SUPABASE_CONFIGURED && dbPool) {
-            await ensureInventoryMaterialsTable();
-            const { rows } = await dbPool.query(
-                `INSERT INTO public.inventory_materials (id, name, category, unit, stock, min_stock)
-                 VALUES ($1::text, $2::text, $3::text, $4::text, $5::int, $6::int)
-                 RETURNING *`,
-                [
-                    newMaterial.id,
-                    newMaterial.name,
-                    newMaterial.category,
-                    newMaterial.unit,
-                    newMaterial.stock,
-                    newMaterial.min_stock
-                ]
-            );
-            const saved = mapMaterialRow(rows[0]);
-            return res.status(201).json({ success: true, material: saved });
+        if (!IS_SUPABASE_CONFIGURED || !dbPool) {
+            return res.status(503).json({
+                success: false,
+                error: 'Base de datos Supabase no configurada en el servidor.'
+            });
         }
 
-        const materials = readJsonArray(INVENTORY_FILE, DEFAULT_INVENTORY_MATERIALS).map(mapMaterialRow);
-        materials.push(newMaterial);
-        writeJsonArray(INVENTORY_FILE, materials);
-        return res.status(201).json({ success: true, material: newMaterial });
+        const cleanName = String(name).trim();
+        const cleanCategory = String(category || 'Insumos de taller').trim();
+        const cleanUnit = String(unit || 'pzas').trim();
+        const numericStock = Math.max(0, parseInt(stock ?? 0, 10) || 0);
+        const numericMinStock = Math.max(0, parseInt(min_stock ?? minStock ?? 5, 10) || 5);
+
+        await ensureInventoryMaterialsTable();
+        const { rows } = await dbPool.query(
+            `INSERT INTO public.inventory_materials (name, category, unit, stock, min_stock)
+             VALUES ($1::text, $2::text, $3::text, $4::int, $5::int)
+             RETURNING *`,
+            [cleanName, cleanCategory, cleanUnit, numericStock, numericMinStock]
+        );
+        const saved = mapMaterialRow(rows[0]);
+        return res.status(201).json({ success: true, material: saved });
     } catch (err) {
         console.error('[POST /api/admin/inventory/materials Error]:', err);
-        return res.status(500).json({ success: false, error: err.message || 'No se pudo registrar el material.' });
+        return res.status(500).json({ success: false, error: err.message || 'No se pudo registrar el material en Supabase.' });
     }
 });
 
 app.delete('/api/admin/inventory/materials/:id', requireRole(['Administrador', 'Producción']), async (req, res) => {
     try {
         const id = String(req.params.id || '').trim();
-        if (IS_SUPABASE_CONFIGURED && dbPool) {
-            await ensureInventoryMaterialsTable();
-            const result = await dbPool.query(
-                'DELETE FROM public.inventory_materials WHERE id::text = $1::text',
-                [id]
-            );
-            if (result.rowCount === 0) {
-                return res.status(404).json({ success: false, error: 'Material no encontrado.' });
-            }
-            return res.status(200).json({ success: true, deletedId: id });
+        if (!IS_SUPABASE_CONFIGURED || !dbPool) {
+            return res.status(503).json({
+                success: false,
+                error: 'Base de datos Supabase no configurada en el servidor.'
+            });
         }
 
-        const materials = readJsonArray(INVENTORY_FILE, DEFAULT_INVENTORY_MATERIALS).map(mapMaterialRow);
-        const filtered = materials.filter(m => m.id !== id);
-        if (filtered.length === materials.length) {
-            return res.status(404).json({ success: false, error: 'Material no encontrado.' });
+        await ensureInventoryMaterialsTable();
+        const result = await dbPool.query(
+            'DELETE FROM public.inventory_materials WHERE id::text = $1::text',
+            [id]
+        );
+        if (result.rowCount === 0) {
+            return res.status(404).json({ success: false, error: 'Registro no encontrado en base de datos' });
         }
-        writeJsonArray(INVENTORY_FILE, filtered);
         return res.status(200).json({ success: true, deletedId: id });
     } catch (err) {
         console.error('[DELETE /api/admin/inventory/materials/:id Error]:', err);
-        return res.status(500).json({ success: false, error: err.message || 'No se pudo eliminar el material.' });
+        return res.status(500).json({ success: false, error: err.message || 'No se pudo eliminar el material en Supabase.' });
     }
 });
 
-// Alias retrocompatibles para /api/inventory
+// Alias retrocompatibles para /api/inventory conectados 100% a Supabase (sin mock ni inventory.json)
 app.get('/api/inventory', requireRole(['Administrador', 'Producción', 'Ventas']), async (req, res) => {
-    if (IS_SUPABASE_CONFIGURED && dbPool) {
-        try {
-            await ensureInventoryMaterialsTable();
-            const { rows } = await dbPool.query('SELECT * FROM public.inventory_materials ORDER BY created_at ASC, id ASC');
-            return res.status(200).json(rows.map(mapMaterialRow));
-        } catch (err) {
-            console.error('[GET /api/inventory Error]:', err.message);
-        }
+    if (!IS_SUPABASE_CONFIGURED || !dbPool) {
+        return res.status(503).json({ success: false, error: 'Base de datos Supabase no configurada en el servidor.' });
     }
-    return res.status(200).json(readJsonArray(INVENTORY_FILE, DEFAULT_INVENTORY_MATERIALS).map(mapMaterialRow));
+    try {
+        await ensureInventoryMaterialsTable();
+        const { rows } = await dbPool.query('SELECT * FROM public.inventory_materials ORDER BY id ASC');
+        return res.status(200).json(rows.map(mapMaterialRow));
+    } catch (err) {
+        console.error('[GET /api/inventory Error]:', err.message);
+        return res.status(500).json({ success: false, error: err.message || 'Error consultando inventario en Supabase.' });
+    }
 });
 
 app.patch('/api/inventory/:id', requireRole(['Administrador', 'Producción']), updateMaterialStockHandler);
