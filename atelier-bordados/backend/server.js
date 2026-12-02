@@ -1000,7 +1000,7 @@ async function getOrderFromStore(idOrFolio) {
         try {
             await ensureDbReady();
             const { rows } = await dbPool.query(
-                'SELECT * FROM public.orders WHERE UPPER(folio) = UPPER($1) OR CAST(id AS TEXT) = $1 LIMIT 1',
+                'SELECT * FROM public.orders WHERE id::text = $1::text OR UPPER(folio::text) = UPPER($1::text) LIMIT 1',
                 [lookup]
             );
             if (rows.length > 0) return mapOrderRowToRecord(rows[0]);
@@ -1033,7 +1033,7 @@ async function insertOrderIntoStore(orderRecord) {
                 ) VALUES (
                     $1, $2, $3, $4, $5, $6,
                     $7, $8, $9, $10, $11,
-                    $12, $13, $14, $15, $15, $16
+                    $12, $13, $14, $15::text, $16::text, $17
                 ) RETURNING *`
                 : `INSERT INTO public.orders (
                     folio, customer_name, customer_email, customer_role, billing, items,
@@ -1042,29 +1042,47 @@ async function insertOrderIntoStore(orderRecord) {
                 ) VALUES (
                     $1, $2, $3, $4, $5, $6,
                     $7, $8, $9, $10, $11,
-                    $12, $13, $14, $15, $16
+                    $12, $13, $14, $15::text, $16
                 ) RETURNING *`;
-            const { rows } = await dbPool.query(
-                insertSql,
-                [
-                    normalized.folio,
-                    normalized.customer_name,
-                    normalized.customer_email,
-                    normalized.user.role || 'Cliente',
-                    normalized.billing ? JSON.stringify(normalized.billing) : null,
-                    JSON.stringify(normalized.items),
-                    normalized.subtotal,
-                    normalized.discount,
-                    normalized.tax,
-                    normalized.total,
-                    normalized.coupon_code,
-                    normalized.payment_method,
-                    normalized.payment_status,
-                    JSON.stringify(normalized.payment),
-                    normalized.production_stage,
-                    normalized.createdAt
-                ]
-            );
+            const insertParams = hasStatusCol
+                ? [
+                      normalized.folio,
+                      normalized.customer_name,
+                      normalized.customer_email,
+                      normalized.user.role || 'Cliente',
+                      normalized.billing ? JSON.stringify(normalized.billing) : null,
+                      JSON.stringify(normalized.items),
+                      normalized.subtotal,
+                      normalized.discount,
+                      normalized.tax,
+                      normalized.total,
+                      normalized.coupon_code,
+                      normalized.payment_method,
+                      normalized.payment_status,
+                      JSON.stringify(normalized.payment),
+                      normalized.production_stage,
+                      normalized.production_stage,
+                      normalized.createdAt
+                  ]
+                : [
+                      normalized.folio,
+                      normalized.customer_name,
+                      normalized.customer_email,
+                      normalized.user.role || 'Cliente',
+                      normalized.billing ? JSON.stringify(normalized.billing) : null,
+                      JSON.stringify(normalized.items),
+                      normalized.subtotal,
+                      normalized.discount,
+                      normalized.tax,
+                      normalized.total,
+                      normalized.coupon_code,
+                      normalized.payment_method,
+                      normalized.payment_status,
+                      JSON.stringify(normalized.payment),
+                      normalized.production_stage,
+                      normalized.createdAt
+                  ];
+            const { rows } = await dbPool.query(insertSql, insertParams);
             if (rows.length > 0) {
                 return mapOrderRowToRecord(rows[0]);
             }
@@ -1100,10 +1118,10 @@ async function updateOrderPaymentInStore(idOrFolio, paymentStatus, paymentPatch 
             await ensureDbReady();
             const { rows } = await dbPool.query(
                 `UPDATE public.orders
-                 SET payment_status = $1,
+                 SET payment_status = $1::text,
                      payment_details = $2,
                      updated_at = NOW()
-                 WHERE UPPER(folio) = UPPER($3) OR CAST(id AS TEXT) = $3
+                 WHERE id::text = $3::text OR UPPER(folio::text) = UPPER($3::text)
                  RETURNING *`,
                 [paymentStatus, JSON.stringify(mergedPayment), lookup]
             );
@@ -1239,27 +1257,33 @@ async function updateOrderStageInStore(idOrFolio, newStage) {
         const executeStageUpdate = async (forceRefresh = false) => {
             const cols = await ensureOrdersSchemaReady(forceRefresh);
             const setParts = [];
+            const params = [];
 
             if (!cols || cols.has('production_stage')) {
-                setParts.push('production_stage = $1');
+                params.push(canonicalStage);
+                setParts.push(`production_stage = $${params.length}::text`);
             }
             if (cols && cols.has('status')) {
-                setParts.push('status = $1');
+                params.push(canonicalStage);
+                setParts.push(`status = $${params.length}::text`);
             }
             if (setParts.length === 0) {
                 // Fallback seguro si no se pudieron inspeccionar columnas
-                setParts.push('production_stage = $1');
+                params.push(canonicalStage);
+                setParts.push(`production_stage = $${params.length}::text`);
             }
             if (!cols || cols.has('updated_at')) {
                 setParts.push('updated_at = NOW()');
             }
 
+            params.push(lookup);
+            const lookupIdx = params.length;
             const whereClause = !cols || cols.has('folio')
-                ? 'id::text = $2 OR UPPER(folio) = UPPER($2)'
-                : 'id::text = $2';
+                ? `id::text = $${lookupIdx}::text OR UPPER(folio::text) = UPPER($${lookupIdx}::text)`
+                : `id::text = $${lookupIdx}::text`;
 
             const sql = `UPDATE public.orders SET ${setParts.join(', ')} WHERE ${whereClause} RETURNING *`;
-            const { rows } = await dbPool.query(sql, [canonicalStage, lookup]);
+            const { rows } = await dbPool.query(sql, params);
             return rows;
         };
 
