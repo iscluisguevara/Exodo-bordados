@@ -707,8 +707,20 @@ th {
 }
 
 .tab-btn.role-hidden,
-.tab-panel.role-hidden {
+.tab-panel.role-hidden,
+.kpi-card.role-hidden {
     display: none !important;
+}
+
+.role-pill-badge {
+    background: rgba(140, 109, 70, 0.16);
+    color: #F3E5CF;
+    border: 1px solid rgba(200, 164, 110, 0.45);
+    padding: 0.22rem 0.6rem;
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.4px;
+    white-space: nowrap;
 }
 
 .inline-check-label {

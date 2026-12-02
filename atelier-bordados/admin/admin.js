@@ -18,8 +18,15 @@ const ALL_ROLES = ['Administrador', 'Diseñador', 'Producción', 'Ventas', 'clie
 const ROLE_ALLOWED_TABS = {
     administrador: ['orders', 'quotes', 'products', 'inventory', 'coupons', 'users', 'reports'],
     disenador: ['orders', 'quotes'],
-    produccion: ['orders', 'products', 'inventory'],
-    ventas: ['orders', 'quotes', 'products', 'inventory', 'reports']
+    produccion: ['orders', 'inventory'],
+    ventas: ['orders', 'quotes', 'products', 'coupons', 'reports']
+};
+
+const ROLE_ALLOWED_KPIS = {
+    administrador: ['sales', 'orders', 'production', 'stock', 'quotes', 'clients'],
+    disenador: ['orders', 'production', 'quotes'],
+    produccion: ['orders', 'production', 'delivered', 'stock'],
+    ventas: ['sales', 'orders', 'quotes', 'clients']
 };
 
 const ADMIN_TOKEN_STORAGE_KEY = 'exodo_admin_session_token';
@@ -438,10 +445,15 @@ function unlockAdminPanel(user, dbMode) {
         userBar.classList.remove('is-hidden');
     }
     if (emailPill && user) {
-        emailPill.textContent = `${user.email} (${toCanonicalRole(user.role)})`;
+        const displayName = user.name && user.name !== user.email ? `${user.name} (${user.email})` : user.email;
+        emailPill.textContent = displayName;
+    }
+    const roleBadge = document.getElementById('admin-role-badge');
+    if (roleBadge && user) {
+        roleBadge.textContent = `Rol: ${toCanonicalRole(user.role)}`;
     }
     if (dbBadge && dbMode) {
-        dbBadge.textContent = dbMode === 'supabase_postgresql' ? 'Supabase PostgreSQL' : ' PostgreSQL / Local';
+        dbBadge.textContent = dbMode === 'supabase_postgresql' ? 'Supabase PostgreSQL' : 'PostgreSQL / Local';
     }
     applyRoleBasedVisibility(user?.role);
 }
@@ -449,6 +461,7 @@ function unlockAdminPanel(user, dbMode) {
 function applyRoleBasedVisibility(role) {
     const roleKey = normalizeRoleKey(role);
     const allowedTabs = ROLE_ALLOWED_TABS[roleKey] || ['orders'];
+    const allowedKpis = ROLE_ALLOWED_KPIS[roleKey] || ['orders'];
 
     // Botón "Usuarios y Permisos" en el header visible únicamente para Administrador
     const navUsersLink = document.getElementById('nav-admin-users-link');
@@ -458,28 +471,33 @@ function applyRoleBasedVisibility(role) {
         navUsersLink.classList.toggle('is-hidden', !isAdmin);
     }
 
-    let firstVisibleBtn = null;
-    let activeStillAllowed = false;
+    // Visibilidad de tarjetas KPI superiores según rol
+    document.querySelectorAll('.kpi-card[data-kpi]').forEach(card => {
+        const kpiKey = card.getAttribute('data-kpi');
+        const visible = allowedKpis.includes(kpiKey);
+        card.classList.toggle('role-hidden', !visible);
+        card.hidden = !visible;
+    });
 
+    // Visibilidad de pestañas según rol y activación de la primera permitida (Pedidos y Producción)
+    let firstVisibleBtn = null;
     document.querySelectorAll('.tab-btn').forEach(btn => {
         const tabName = btn.dataset.tab;
         const allowed = allowedTabs.includes(tabName);
         btn.classList.toggle('role-hidden', !allowed);
         btn.hidden = !allowed;
+        btn.classList.remove('active');
         if (allowed && !firstVisibleBtn) firstVisibleBtn = btn;
-        if (allowed && btn.classList.contains('active')) activeStillAllowed = true;
     });
 
     document.querySelectorAll('.tab-panel').forEach(panel => {
         const tabName = panel.id.replace(/^tab-/, '');
         const allowed = allowedTabs.includes(tabName);
         panel.classList.toggle('role-hidden', !allowed);
-        if (!allowed) panel.classList.remove('active');
+        panel.classList.remove('active');
     });
 
-    if (!activeStillAllowed && firstVisibleBtn) {
-        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-        document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+    if (firstVisibleBtn) {
         firstVisibleBtn.classList.add('active');
         const target = document.getElementById(`tab-${firstVisibleBtn.dataset.tab}`);
         if (target) target.classList.add('active');
@@ -745,6 +763,7 @@ function renderKPIs() {
     const localTotalSales = orders.filter(isPaidStatus).reduce((acc, o) => acc + getOrderTotal(o), 0);
     const productionStagesSet = new Set(['Diseño aprobado', 'En producción', 'En bordado o impresión', 'Empaque']);
     const localInProduction = orders.filter(o => productionStagesSet.has(getOrderStage(o))).length;
+    const localDelivered = orders.filter(o => getOrderStage(o) === 'Entregado').length;
     const localStock =
         invProducts.reduce((acc, p) => acc + (Number(p.stock) || 0), 0) +
         materials.reduce((acc, m) => acc + (Number(m.stock) || 0), 0);
@@ -756,6 +775,9 @@ function renderKPIs() {
     const totalSales = dbMetrics ? Number(dbMetrics.totalSales) || 0 : localTotalSales;
     const ordersThisMonth = dbMetrics ? Number(dbMetrics.ordersThisMonth) || 0 : localOrdersThisMonth;
     const ordersInProduction = dbMetrics ? Number(dbMetrics.ordersInProduction) || 0 : localInProduction;
+    const deliveredOrders = dbMetrics && dbMetrics.deliveredOrders !== undefined
+        ? Number(dbMetrics.deliveredOrders) || 0
+        : localDelivered;
     const availableInventory = dbMetrics ? Number(dbMetrics.availableInventory) || 0 : localStock;
     const pendingQuotes = dbMetrics ? Number(dbMetrics.pendingQuotes) || 0 : localQuotes;
     const registeredClients = dbMetrics ? Number(dbMetrics.registeredClients) || 0 : localClients;
@@ -766,6 +788,8 @@ function renderKPIs() {
     if (ordersEl) ordersEl.textContent = ordersThisMonth;
     const prodEl = document.getElementById('kpi-production');
     if (prodEl) prodEl.textContent = ordersInProduction;
+    const deliveredEl = document.getElementById('kpi-delivered');
+    if (deliveredEl) deliveredEl.textContent = deliveredOrders;
     const stockEl = document.getElementById('kpi-stock');
     if (stockEl) stockEl.textContent = `${availableInventory.toLocaleString('es-MX')} u.`;
     const quotesEl = document.getElementById('kpi-quotes');

@@ -3395,7 +3395,10 @@ app.get('/api/admin/dashboard', requireRole(['Administrador', 'Ventas', 'Producc
                             'Bordado/Impresión',
                             'Empaque'
                         )
-                    )::int AS orders_in_production
+                    )::int AS orders_in_production,
+                    COUNT(*) FILTER (
+                        WHERE ${stageExpr} = 'Entregado'
+                    )::int AS delivered_orders
                 FROM public.orders
             `),
             dbPool.query('SELECT COALESCE(SUM(GREATEST(COALESCE(stock, 0), 0)), 0)::int AS total FROM public.products'),
@@ -3408,6 +3411,7 @@ app.get('/api/admin/dashboard', requireRole(['Administrador', 'Ventas', 'Producc
         const ordersThisMonth = Number(om.orders_this_month) || 0;
         const totalSales = Math.round((Number(om.total_sales) || 0) * 100) / 100;
         const ordersInProduction = Number(om.orders_in_production) || 0;
+        const deliveredOrders = Number(om.delivered_orders) || 0;
         const availableInventory =
             (Number(prodStockRes.rows[0]?.total) || 0) + (Number(matStockRes.rows[0]?.total) || 0);
         const pendingQuotes = Number(quotesCountRes.rows[0]?.total) || 0;
@@ -3418,6 +3422,7 @@ app.get('/api/admin/dashboard', requireRole(['Administrador', 'Ventas', 'Producc
             ordersThisMonth,
             totalSales,
             ordersInProduction,
+            deliveredOrders,
             availableInventory,
             pendingQuotes,
             registeredClients
@@ -4634,8 +4639,8 @@ app.get('/api/inventory', requireRole(['Administrador', 'Producción', 'Ventas']
 
 app.patch('/api/inventory/:id', requireRole(['Administrador', 'Producción']), updateMaterialStockHandler);
 
-// Promociones y Cupones en Supabase (Protegido para Administrador; la tienda valida mediante POST /api/coupons/validate)
-app.get('/api/coupons', requireAdmin, async (req, res) => {
+// Promociones y Cupones en Supabase (Protegido para Administrador y Ventas; la tienda valida mediante POST /api/coupons/validate)
+app.get('/api/coupons', requireRole(['Administrador', 'Ventas']), async (req, res) => {
     try {
         const coupons = await listCouponsFromStore();
         res.json(coupons);
@@ -4645,7 +4650,7 @@ app.get('/api/coupons', requireAdmin, async (req, res) => {
     }
 });
 
-app.post('/api/coupons', requireAdmin, async (req, res) => {
+app.post('/api/coupons', requireRole(['Administrador', 'Ventas']), async (req, res) => {
     try {
         const { code, discountPercent, discount_type, discount_value, min_subtotal, description } = req.body || {};
         const resolvedValue = Number(discount_value ?? discountPercent);
@@ -4666,7 +4671,7 @@ app.post('/api/coupons', requireAdmin, async (req, res) => {
     }
 });
 
-app.delete('/api/coupons/:code', requireAdmin, async (req, res) => {
+app.delete('/api/coupons/:code', requireRole(['Administrador', 'Ventas']), async (req, res) => {
     try {
         await deleteCouponFromStore(req.params.code);
         res.json({ success: true });

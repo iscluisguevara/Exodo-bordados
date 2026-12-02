@@ -17,6 +17,7 @@
             <div id="admin-user-bar" class="admin-user-bar is-hidden" hidden>
                 <span id="admin-db-badge" class="db-badge" title="Origen de datos">Supabase</span>
                 <span id="admin-user-email" class="admin-email-pill"></span>
+                <span id="admin-role-badge" class="role-pill-badge"></span>
                 <button type="button" id="btn-admin-logout" class="btn-logout">Cerrar Sesión</button>
             </div>
             <nav class="navbar-links">
@@ -97,29 +98,33 @@
 
     <!-- VISTA 2: PANEL GERENCIAL Y GESTIÓN DE PEDIDOS (OCULTO HASTA AUTENTICAR) -->
     <main id="admin-dashboard-view" class="admin-container is-hidden" hidden>
-        <!-- DASHBOARD KPI (RF-18 — 6 INDICADORES REALES DESDE SUPABASE) -->
+        <!-- DASHBOARD KPI (RF-18 — VISIBILIDAD ADAPTADA POR ROL RBAC) -->
         <section class="kpi-grid">
-            <div class="kpi-card">
+            <div class="kpi-card" data-kpi="sales">
                 <span class="kpi-label">VENTAS TOTALES</span>
                 <strong id="kpi-sales">$0 MXN</strong>
             </div>
-            <div class="kpi-card">
+            <div class="kpi-card" data-kpi="orders">
                 <span class="kpi-label">PEDIDOS DEL MES</span>
                 <strong id="kpi-orders">0</strong>
             </div>
-            <div class="kpi-card">
+            <div class="kpi-card" data-kpi="production">
                 <span class="kpi-label">EN PRODUCCIÓN</span>
                 <strong id="kpi-production">0</strong>
             </div>
-            <div class="kpi-card">
+            <div class="kpi-card role-hidden" data-kpi="delivered" hidden>
+                <span class="kpi-label">ENTREGADOS</span>
+                <strong id="kpi-delivered">0</strong>
+            </div>
+            <div class="kpi-card" data-kpi="stock">
                 <span class="kpi-label">INVENTARIO DISPONIBLE</span>
                 <strong id="kpi-stock">0 u.</strong>
             </div>
-            <div class="kpi-card">
+            <div class="kpi-card" data-kpi="quotes">
                 <span class="kpi-label">COTIZACIONES PENDIENTES</span>
                 <strong id="kpi-quotes">0</strong>
             </div>
-            <div class="kpi-card">
+            <div class="kpi-card" data-kpi="clients">
                 <span class="kpi-label">CLIENTES REGISTRADOS</span>
                 <strong id="kpi-clients">0</strong>
             </div>
@@ -544,6 +549,6 @@
     <!-- NOTIFICACIÓN TOAST -->
     <div id="admin-toast" class="admin-toast is-hidden" hidden></div>
 
-    <script src="admin.js?v=20261201d"></script>
+    <script src="admin.js?v=20261201e"></script>
 </body>
 </html>
