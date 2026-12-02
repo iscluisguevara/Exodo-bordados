@@ -170,8 +170,10 @@ async function apiFetch(url, options = {}) {
     if (options.body && !headers['Content-Type']) {
         headers['Content-Type'] = 'application/json';
     }
-    if (adminState.token) {
-        headers['Authorization'] = `Bearer ${adminState.token}`;
+    const activeToken = adminState.token || resolveInitialAdminToken();
+    if (activeToken) {
+        adminState.token = activeToken;
+        headers['Authorization'] = `Bearer ${activeToken}`;
     }
 
     const response = await fetch(getApiUrl(url), {
@@ -189,7 +191,7 @@ async function apiFetch(url, options = {}) {
     return response;
 }
 
-function showToast(message) {
+function showToast(message, durationMs = 3400) {
     const toast = document.getElementById('admin-toast');
     if (!toast) return;
     toast.textContent = message;
@@ -199,7 +201,7 @@ function showToast(message) {
     showToast._timer = setTimeout(() => {
         toast.classList.add('is-hidden');
         toast.hidden = true;
-    }, 3200);
+    }, durationMs);
 }
 
 // ============================================================================
@@ -801,12 +803,21 @@ async function updateOrderStatus(folio, status) {
     try {
         const res = await apiFetch(`/api/orders/${encodeURIComponent(folio)}/status`, {
             method: 'PATCH',
-            body: JSON.stringify({ status })
+            body: JSON.stringify({ status, production_stage: status })
         });
         const data = await res.json().catch(() => ({}));
 
         if (!res.ok || !data.success) {
-            showToast(data.error || 'No se pudo actualizar la etapa.');
+            const detailMsg = data.error || data.details || `Error HTTP ${res.status} al actualizar la etapa.`;
+            console.error('[PATCH /api/orders/:id/status Error]:', {
+                folio,
+                requestedStage: status,
+                httpStatus: res.status,
+                response: data
+            });
+            // Revertir visualmente el selector a la etapa real almacenada
+            renderOrders();
+            showToast(`Error al actualizar etapa: ${detailMsg}`, 5500);
             return;
         }
 
@@ -833,8 +844,10 @@ async function updateOrderStatus(folio, status) {
             ? ' · Notificación enviada por correo'
             : '';
         showToast(`Pedido ${folio} actualizado a "${status}"${mailSuffix}`);
-    } catch (_) {
-        showToast('Error de red al actualizar la etapa del pedido.');
+    } catch (err) {
+        console.error('[PATCH /api/orders/:id/status Network Error]:', err);
+        renderOrders();
+        showToast(`Error de red al actualizar la etapa: ${err.message || 'Sin conexión'}`, 5000);
     }
 }
 

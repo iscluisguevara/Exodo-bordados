@@ -628,20 +628,104 @@ async function ensureSupabaseDatabaseAndAdmin() {
 }
 
 let ordersSchemaReadyPromise = null;
+let ordersTableColumnsCache = null;
 
-async function ensureOrdersSchemaReady() {
+async function fetchOrdersTableColumns() {
+    if (!IS_SUPABASE_CONFIGURED || !dbPool) return null;
+    try {
+        const { rows } = await dbPool.query(
+            `SELECT column_name
+             FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = 'orders'`
+        );
+        const cols = new Set(rows.map(r => String(r.column_name || '').toLowerCase()));
+        if (cols.size > 0) {
+            ordersTableColumnsCache = cols;
+        }
+        return ordersTableColumnsCache;
+    } catch (err) {
+        console.warn('[Supabase Orders Columns Inspect Warning]:', err.message);
+        return ordersTableColumnsCache;
+    }
+}
+
+async function dropOrdersStageCheckConstraints() {
     if (!IS_SUPABASE_CONFIGURED || !dbPool) return;
+    // Eliminar dinámicamente cualquier constraint CHECK viejo sobre status o production_stage
+    try {
+        const { rows } = await dbPool.query(
+            `SELECT c.conname
+             FROM pg_constraint c
+             JOIN pg_class t ON c.conrelid = t.oid
+             JOIN pg_namespace n ON t.relnamespace = n.oid
+             WHERE n.nspname = 'public'
+               AND t.relname = 'orders'
+               AND c.contype = 'c'
+               AND (
+                   pg_get_constraintdef(c.oid) ILIKE '%status%'
+                   OR pg_get_constraintdef(c.oid) ILIKE '%production_stage%'
+               )`
+        );
+        for (const row of rows) {
+            const safeName = String(row.conname || '').replace(/"/g, '""');
+            if (safeName) {
+                try {
+                    await dbPool.query(`ALTER TABLE public.orders DROP CONSTRAINT IF EXISTS "${safeName}";`);
+                } catch (dropErr) {
+                    console.warn(`[Supabase Drop Constraint ${safeName} Warning]:`, dropErr.message);
+                }
+            }
+        }
+    } catch (err) {
+        // Fallback directo por nombres conocidos si pg_constraint no está disponible
+        for (const knownName of ['orders_production_stage_check', 'orders_status_check']) {
+            try {
+                await dbPool.query(`ALTER TABLE public.orders DROP CONSTRAINT IF EXISTS ${knownName};`);
+            } catch (_) {}
+        }
+        console.warn('[Supabase Orders Check Constraints Inspect Warning]:', err.message);
+    }
+}
+
+async function ensureOrdersSchemaReady(forceRefresh = false) {
+    if (!IS_SUPABASE_CONFIGURED || !dbPool) return null;
+    if (forceRefresh) {
+        ordersSchemaReadyPromise = null;
+        ordersTableColumnsCache = null;
+    }
     if (!ordersSchemaReadyPromise) {
         ordersSchemaReadyPromise = (async () => {
-            await dbPool.query('ALTER TABLE public.orders DROP CONSTRAINT IF EXISTS orders_production_stage_check;');
-            await dbPool.query('ALTER TABLE public.orders DROP CONSTRAINT IF EXISTS orders_status_check;');
-            await dbPool.query("ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS status VARCHAR(60) NOT NULL DEFAULT 'Cotización';");
-            await dbPool.query('ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();');
-            await dbPool.query("UPDATE public.orders SET production_stage = 'En bordado o impresión' WHERE production_stage = 'Bordado/Impresión';");
-            await dbPool.query("UPDATE public.orders SET status = production_stage WHERE status IS NULL OR status = '' OR status = 'Bordado/Impresión';");
+            await dropOrdersStageCheckConstraints();
+
+            const ddlStatements = [
+                "ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS status VARCHAR(60) DEFAULT 'Cotización';",
+                "ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS production_stage VARCHAR(60) DEFAULT 'Cotización';",
+                'ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();'
+            ];
+            for (const sql of ddlStatements) {
+                try {
+                    await dbPool.query(sql);
+                } catch (ddlErr) {
+                    console.warn('[Supabase Orders DDL Notice]:', ddlErr.message);
+                }
+            }
+
+            const cols = await fetchOrdersTableColumns();
+            if (cols && cols.has('production_stage')) {
+                try {
+                    await dbPool.query("UPDATE public.orders SET production_stage = 'En bordado o impresión' WHERE production_stage = 'Bordado/Impresión';");
+                } catch (_) {}
+            }
+            if (cols && cols.has('status') && cols.has('production_stage')) {
+                try {
+                    await dbPool.query("UPDATE public.orders SET status = production_stage WHERE status IS NULL OR status = '' OR status = 'Bordado/Impresión';");
+                } catch (_) {}
+            }
+            return cols;
         })().catch((err) => {
             ordersSchemaReadyPromise = null;
             console.warn('[Supabase Orders Schema Notice]:', err.message);
+            return null;
         });
     }
     return ordersSchemaReadyPromise;
@@ -939,9 +1023,10 @@ async function insertOrderIntoStore(orderRecord) {
 
     if (dbPool) {
         try {
-            await ensureOrdersSchemaReady();
-            const { rows } = await dbPool.query(
-                `INSERT INTO public.orders (
+            const cols = await ensureOrdersSchemaReady();
+            const hasStatusCol = !cols || cols.has('status');
+            const insertSql = hasStatusCol
+                ? `INSERT INTO public.orders (
                     folio, customer_name, customer_email, customer_role, billing, items,
                     subtotal, discount, tax, total, coupon_code,
                     payment_method, payment_status, payment_details, production_stage, status, created_at
@@ -949,7 +1034,18 @@ async function insertOrderIntoStore(orderRecord) {
                     $1, $2, $3, $4, $5, $6,
                     $7, $8, $9, $10, $11,
                     $12, $13, $14, $15, $15, $16
-                ) RETURNING *`,
+                ) RETURNING *`
+                : `INSERT INTO public.orders (
+                    folio, customer_name, customer_email, customer_role, billing, items,
+                    subtotal, discount, tax, total, coupon_code,
+                    payment_method, payment_status, payment_details, production_stage, created_at
+                ) VALUES (
+                    $1, $2, $3, $4, $5, $6,
+                    $7, $8, $9, $10, $11,
+                    $12, $13, $14, $15, $16
+                ) RETURNING *`;
+            const { rows } = await dbPool.query(
+                insertSql,
                 [
                     normalized.folio,
                     normalized.customer_name,
@@ -1140,25 +1236,63 @@ async function updateOrderStageInStore(idOrFolio, newStage) {
     let updatedOrder = null;
 
     if (dbPool) {
+        const executeStageUpdate = async (forceRefresh = false) => {
+            const cols = await ensureOrdersSchemaReady(forceRefresh);
+            const setParts = [];
+
+            if (!cols || cols.has('production_stage')) {
+                setParts.push('production_stage = $1');
+            }
+            if (cols && cols.has('status')) {
+                setParts.push('status = $1');
+            }
+            if (setParts.length === 0) {
+                // Fallback seguro si no se pudieron inspeccionar columnas
+                setParts.push('production_stage = $1');
+            }
+            if (!cols || cols.has('updated_at')) {
+                setParts.push('updated_at = NOW()');
+            }
+
+            const whereClause = !cols || cols.has('folio')
+                ? 'id::text = $2 OR UPPER(folio) = UPPER($2)'
+                : 'id::text = $2';
+
+            const sql = `UPDATE public.orders SET ${setParts.join(', ')} WHERE ${whereClause} RETURNING *`;
+            const { rows } = await dbPool.query(sql, [canonicalStage, lookup]);
+            return rows;
+        };
+
         try {
-            await ensureOrdersSchemaReady();
-            const { rows } = await dbPool.query(
-                `UPDATE public.orders
-                 SET production_stage = $1, status = $1, updated_at = NOW()
-                 WHERE UPPER(folio) = UPPER($2) OR CAST(id AS TEXT) = $2
-                 RETURNING *`,
-                [canonicalStage, lookup]
-            );
-            if (rows.length > 0) {
+            let rows;
+            try {
+                rows = await executeStageUpdate(false);
+            } catch (firstErr) {
+                // Reintento automático si había un constraint CHECK antiguo (23514) o columna desfasada (42703)
+                if (firstErr.code === '23514' || firstErr.code === '42703') {
+                    console.warn('[Supabase updateOrderStageInStore Retry]:', firstErr.code, firstErr.message);
+                    rows = await executeStageUpdate(true);
+                } else {
+                    throw firstErr;
+                }
+            }
+            if (rows && rows.length > 0) {
                 updatedOrder = mapOrderRowToRecord(rows[0]);
             }
         } catch (err) {
-            console.error('[Supabase updateOrderStageInStore Error]:', err.message);
-            if (IS_SERVERLESS) throw err;
+            console.error('[Supabase updateOrderStageInStore Error]:', {
+                lookup,
+                canonicalStage,
+                message: err.message,
+                code: err.code,
+                constraint: err.constraint,
+                detail: err.detail
+            });
+            throw err;
         }
     }
 
-    if (!IS_SERVERLESS) {
+    if (!IS_SERVERLESS && !dbPool) {
         const localOrders = readJsonArray(ORDERS_FILE, []);
         const idx = localOrders.findIndex(
             o =>
@@ -2053,10 +2187,17 @@ app.post('/api/orders', async (req, res) => {
             payment: sanitizedPayment
         });
 
-        // RF-16: Notificación automática de confirmación de pedido (y de pago si ya fue aprobado/pagado)
-        const orderEmailResult = await sendOrderNotificationEmail('order_created', savedOrder);
-        if (['PAGADO_SIMULADO', 'APPROVED'].includes(String(sanitizedPayment.status || '').toUpperCase())) {
-            sendOrderNotificationEmail('payment_confirmed', savedOrder).catch(() => {});
+        // RF-16: Notificación automática aislada (nunca bloquea el registro del pedido)
+        let orderEmailResult = null;
+        try {
+            orderEmailResult = await sendOrderNotificationEmail('order_created', savedOrder);
+            if (['PAGADO_SIMULADO', 'APPROVED'].includes(String(sanitizedPayment.status || '').toUpperCase())) {
+                sendOrderNotificationEmail('payment_confirmed', savedOrder).catch(mailErr =>
+                    console.error('[Mail Error] payment_confirmed:', mailErr)
+                );
+            }
+        } catch (mailErr) {
+            console.error('[Mail Error] POST /api/orders:', mailErr);
         }
 
         return res.status(201).json({
@@ -2316,8 +2457,12 @@ app.post('/api/payments/create-preference', async (req, res) => {
             savedOrder = updatedOrder;
         }
 
-        // RF-16: Notificación automática de confirmación de pedido registrado
-        await sendOrderNotificationEmail('order_created', savedOrder);
+        // RF-16: Notificación automática aislada (nunca bloquea la creación de preferencia MP)
+        try {
+            await sendOrderNotificationEmail('order_created', savedOrder);
+        } catch (mailErr) {
+            console.error('[Mail Error] POST /api/payments/create-preference:', mailErr);
+        }
 
         return res.status(201).json({
             success: true,
@@ -2819,13 +2964,22 @@ app.patch('/api/orders/:id/status', requireRole(STAFF_ROLES), async (req, res) =
             });
         }
 
-        // RF-16: Enviar correo automático según la etapa seleccionada
+        // RF-16: Enviar correo automático aislado para que ningún fallo o demora SMTP impida guardar el estatus
         let emailNotification = null;
         const emailEvent = getEmailEventForStage(canonicalStage);
         if (emailEvent && previousOrder.status !== canonicalStage) {
-            emailNotification = await sendOrderNotificationEmail(emailEvent, updatedOrder, {
-                stage: canonicalStage
-            });
+            try {
+                const timeoutFallback = new Promise(resolve =>
+                    setTimeout(() => resolve({ sent: false, simulated: true, reason: 'smtp_timeout' }), 5000)
+                );
+                emailNotification = await Promise.race([
+                    sendOrderNotificationEmail(emailEvent, updatedOrder, { stage: canonicalStage }),
+                    timeoutFallback
+                ]);
+            } catch (mailErr) {
+                console.error('[Mail Error] PATCH /api/orders/:id/status:', mailErr);
+                emailNotification = { sent: false, simulated: true, error: mailErr.message };
+            }
         }
 
         return res.status(200).json({
@@ -2835,10 +2989,19 @@ app.patch('/api/orders/:id/status', requireRole(STAFF_ROLES), async (req, res) =
             message: `Etapa del pedido ${updatedOrder.folio} actualizada a "${canonicalStage}".`
         });
     } catch (error) {
-        console.error('Error en PATCH /api/orders/:id/status:', error);
+        console.error('[PATCH /api/orders/:id/status Error]:', {
+            orderKey: req.params.id,
+            requestedStage: req.body?.status || req.body?.production_stage,
+            message: error.message,
+            code: error.code,
+            constraint: error.constraint,
+            detail: error.detail
+        });
         return res.status(500).json({
             success: false,
-            error: 'No se pudo actualizar la etapa del pedido.'
+            error: error.message || 'No se pudo actualizar la etapa del pedido.',
+            code: error.code || null,
+            constraint: error.constraint || null
         });
     }
 });
