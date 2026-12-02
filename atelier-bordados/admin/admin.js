@@ -95,9 +95,14 @@ function resolveInitialAdminToken() {
 let adminState = {
     token: resolveInitialAdminToken(),
     user: null,
+    dashboard: null,
+    salesReport: null,
+    reportFilters: { from: '', to: '' },
     orders: [],
     products: [],
     inventory: [],
+    inventoryProducts: [],
+    lowStockAlerts: [],
     coupons: [],
     quotes: [],
     users: [],
@@ -578,6 +583,78 @@ function setupOrdersToolbar() {
             showToast('Inventario sincronizado desde Supabase.');
         });
     }
+
+    const salesFilterForm = document.getElementById('sales-report-filter-form');
+    if (salesFilterForm) {
+        salesFilterForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const fromVal = document.getElementById('report-from-date')?.value || '';
+            const toVal = document.getElementById('report-to-date')?.value || '';
+            if (fromVal && toVal && fromVal > toVal) {
+                showToast('La fecha "Desde" no puede ser mayor que la fecha "Hasta".', 4000);
+                return;
+            }
+            adminState.reportFilters = { from: fromVal, to: toVal };
+            await fetchAndRenderSalesReport();
+            showToast('Reporte de ventas actualizado.');
+        });
+    }
+
+    const resetReportBtn = document.getElementById('btn-reset-sales-report');
+    if (resetReportBtn) {
+        resetReportBtn.addEventListener('click', async () => {
+            const fromEl = document.getElementById('report-from-date');
+            const toEl = document.getElementById('report-to-date');
+            if (fromEl) fromEl.value = '';
+            if (toEl) toEl.value = '';
+            adminState.reportFilters = { from: '', to: '' };
+            await fetchAndRenderSalesReport();
+            showToast('Filtros de fechas limpiados.');
+        });
+    }
+}
+
+async function fetchDashboardMetrics() {
+    if (!adminState.user) return null;
+    const roleKey = normalizeRoleKey(adminState.user.role);
+    if (!['administrador', 'ventas', 'produccion'].includes(roleKey)) return null;
+    try {
+        const res = await apiFetch('/api/admin/dashboard');
+        if (!res.ok) return null;
+        const data = await res.json().catch(() => null);
+        if (data && data.success) {
+            adminState.dashboard = data;
+            renderKPIs();
+            return data;
+        }
+    } catch (_) {}
+    return null;
+}
+
+async function fetchAndRenderSalesReport() {
+    if (!adminState.user) return null;
+    const roleKey = normalizeRoleKey(adminState.user.role);
+    if (!['administrador', 'ventas'].includes(roleKey)) return null;
+
+    const params = new URLSearchParams();
+    if (adminState.reportFilters.from) params.set('from', adminState.reportFilters.from);
+    if (adminState.reportFilters.to) params.set('to', adminState.reportFilters.to);
+    const qs = params.toString() ? `?${params.toString()}` : '';
+
+    try {
+        const res = await apiFetch(`/api/admin/reports/sales${qs}`);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+            showToast(data.error || 'No se pudo cargar el reporte de ventas.', 4500);
+            return null;
+        }
+        adminState.salesReport = data;
+        renderSalesReportTables(data);
+        return data;
+    } catch (_) {
+        showToast('Error de conexión al consultar reportes de ventas.', 4500);
+        return null;
+    }
 }
 
 async function loadAllDashboardData() {
@@ -585,13 +662,22 @@ async function loadAllDashboardData() {
 
     const roleKey = normalizeRoleKey(adminState.user.role);
     const allowedTabs = ROLE_ALLOWED_TABS[roleKey] || ['orders'];
-    const canSeeQuotes = allowedTabs.includes('quotes') || allowedTabs.includes('reports');
+    const canSeeDashboard = ['administrador', 'ventas', 'produccion'].includes(roleKey);
+    const canSeeReports = allowedTabs.includes('reports');
+    const canSeeQuotes = allowedTabs.includes('quotes') || canSeeReports;
     const canSeeProducts = allowedTabs.includes('products');
     const canSeeInventory = allowedTabs.includes('inventory');
     const canSeeCoupons = allowedTabs.includes('coupons');
     const canSeeUsers = roleKey === 'administrador';
 
-    const [orders, productsPayload, inventoryPayload, coupons, quotes, usersPayload] = await Promise.all([
+    const reportParams = new URLSearchParams();
+    if (adminState.reportFilters.from) reportParams.set('from', adminState.reportFilters.from);
+    if (adminState.reportFilters.to) reportParams.set('to', adminState.reportFilters.to);
+    const reportQs = reportParams.toString() ? `?${reportParams.toString()}` : '';
+
+    const [dashboardPayload, salesReportPayload, orders, productsPayload, inventoryPayload, coupons, quotes, usersPayload] = await Promise.all([
+        canSeeDashboard ? apiFetch('/api/admin/dashboard').then(r => r.ok ? r.json() : null).catch(() => null) : Promise.resolve(null),
+        canSeeReports ? apiFetch(`/api/admin/reports/sales${reportQs}`).then(r => r.ok ? r.json() : null).catch(() => null) : Promise.resolve(null),
         apiFetch('/api/orders').then(r => r.ok ? r.json() : []).catch(() => []),
         canSeeProducts ? apiFetch('/api/admin/products').then(r => r.ok ? r.json() : { products: [] }).catch(() => ({ products: [] })) : Promise.resolve({ products: [] }),
         canSeeInventory ? apiFetch('/api/admin/inventory').then(r => r.ok ? r.json() : { products: [], materials: [], lowStockAlerts: [] }).catch(() => ({ products: [], materials: [], lowStockAlerts: [] })) : Promise.resolve({ products: [], materials: [], lowStockAlerts: [] }),
@@ -600,6 +686,8 @@ async function loadAllDashboardData() {
         canSeeUsers ? apiFetch('/api/admin/users').then(r => r.ok ? r.json() : { users: [] }).catch(() => ({ users: [] })) : Promise.resolve({ users: [] })
     ]);
 
+    adminState.dashboard = dashboardPayload && dashboardPayload.success ? dashboardPayload : null;
+    adminState.salesReport = salesReportPayload && salesReportPayload.success ? salesReportPayload : null;
     adminState.orders = Array.isArray(orders) ? orders : [];
     adminState.products = Array.isArray(productsPayload?.products)
         ? productsPayload.products
@@ -637,25 +725,45 @@ function isPaidStatus(order) {
 
 function renderKPIs() {
     const orders = adminState.orders;
-    const inventory = adminState.inventory;
+    const materials = adminState.inventory || [];
+    const invProducts = adminState.inventoryProducts || adminState.products || [];
+    const dbMetrics = adminState.dashboard;
 
-    // Sumar en VENTAS TOTALES únicamente pedidos pagados (badge verde PAGADO)
-    const paidOrders = orders.filter(isPaidStatus);
-    const totalSales = paidOrders.reduce((acc, o) => acc + getOrderTotal(o), 0);
-    const activeInWorkshop = orders.filter(o => getOrderStage(o) !== 'Entregado').length;
-    const deliveredCount = orders.filter(o => getOrderStage(o) === 'Entregado').length;
-    const clients = new Set(
+    const now = new Date();
+    const localOrdersThisMonth = orders.filter(o => {
+        const d = new Date(o.created_at || o.createdAt || '');
+        return !Number.isNaN(d.getTime()) && d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
+    }).length;
+    const localTotalSales = orders.filter(isPaidStatus).reduce((acc, o) => acc + getOrderTotal(o), 0);
+    const productionStagesSet = new Set(['Diseño aprobado', 'En producción', 'En bordado o impresión', 'Empaque']);
+    const localInProduction = orders.filter(o => productionStagesSet.has(getOrderStage(o))).length;
+    const localStock =
+        invProducts.reduce((acc, p) => acc + (Number(p.stock) || 0), 0) +
+        materials.reduce((acc, m) => acc + (Number(m.stock) || 0), 0);
+    const localQuotes = (adminState.quotes || []).length;
+    const localClients = new Set(
         orders.map(o => (o.customer_email || o.user?.email || '').toLowerCase()).filter(Boolean)
     ).size;
-    const totalStock = inventory.reduce((acc, i) => acc + (Number(i.stock) || 0), 0);
 
-    document.getElementById('kpi-sales').textContent = formatCurrency(totalSales);
-    document.getElementById('kpi-orders').textContent = orders.length;
-    document.getElementById('kpi-production').textContent = activeInWorkshop;
-    const deliveredEl = document.getElementById('kpi-delivered');
-    if (deliveredEl) deliveredEl.textContent = deliveredCount;
-    document.getElementById('kpi-clients').textContent = clients;
-    document.getElementById('kpi-stock').textContent = `${totalStock} u.`;
+    const totalSales = dbMetrics ? Number(dbMetrics.totalSales) || 0 : localTotalSales;
+    const ordersThisMonth = dbMetrics ? Number(dbMetrics.ordersThisMonth) || 0 : localOrdersThisMonth;
+    const ordersInProduction = dbMetrics ? Number(dbMetrics.ordersInProduction) || 0 : localInProduction;
+    const availableInventory = dbMetrics ? Number(dbMetrics.availableInventory) || 0 : localStock;
+    const pendingQuotes = dbMetrics ? Number(dbMetrics.pendingQuotes) || 0 : localQuotes;
+    const registeredClients = dbMetrics ? Number(dbMetrics.registeredClients) || 0 : localClients;
+
+    const salesEl = document.getElementById('kpi-sales');
+    if (salesEl) salesEl.textContent = formatCurrency(totalSales);
+    const ordersEl = document.getElementById('kpi-orders');
+    if (ordersEl) ordersEl.textContent = ordersThisMonth;
+    const prodEl = document.getElementById('kpi-production');
+    if (prodEl) prodEl.textContent = ordersInProduction;
+    const stockEl = document.getElementById('kpi-stock');
+    if (stockEl) stockEl.textContent = `${availableInventory.toLocaleString('es-MX')} u.`;
+    const quotesEl = document.getElementById('kpi-quotes');
+    if (quotesEl) quotesEl.textContent = pendingQuotes;
+    const clientsEl = document.getElementById('kpi-clients');
+    if (clientsEl) clientsEl.textContent = registeredClients;
 }
 
 function renderStageSummaryBar() {
@@ -868,10 +976,13 @@ async function updateOrderStatus(folio, status) {
             };
         }
 
+        // Refrescar de inmediato en pantalla y sincronizar KPIs + Reporte de Ventas con Supabase
+        adminState.dashboard = null;
         renderKPIs();
         renderStageSummaryBar();
         renderOrders();
-        renderReports(adminState.orders, adminState.quotes);
+        fetchDashboardMetrics();
+        fetchAndRenderSalesReport();
 
         if (adminState.activeModalFolio === folio) {
             openOrderDetailModal(folio);
@@ -1379,9 +1490,11 @@ async function adjustProductStock(id, payload) {
         if (catIdx !== -1) adminState.products[catIdx] = data.product;
 
         recomputeLocalLowStockAlerts();
+        adminState.dashboard = null;
         renderKPIs();
         renderProducts(adminState.products);
         renderInventory(adminState.inventory, adminState.inventoryProducts, adminState.lowStockAlerts);
+        fetchDashboardMetrics();
         showToast(`Stock guardado en Supabase — ${data.product.name}: ${data.product.stock} pzas.`);
     } catch (err) {
         console.error('[adjustProductStock Network Error]:', err);
@@ -1412,8 +1525,10 @@ async function adjustMaterialStock(id, payload) {
         if (mIdx !== -1) adminState.inventory[mIdx] = data.material;
 
         recomputeLocalLowStockAlerts();
+        adminState.dashboard = null;
         renderKPIs();
         renderInventory(adminState.inventory, adminState.inventoryProducts, adminState.lowStockAlerts);
+        fetchDashboardMetrics();
         showToast(`Stock guardado en Supabase — ${data.material.name}: ${data.material.stock} ${data.material.unit || ''}.`);
     } catch (err) {
         console.error('[adjustMaterialStock Network Error]:', err);
@@ -1539,28 +1654,94 @@ function bindQuoteLogoModalEvents() {
     });
 }
 
+function renderSalesReportTables(report) {
+    if (!report) return;
+
+    const revEl = document.getElementById('report-accumulated-revenue');
+    if (revEl) revEl.textContent = formatCurrency(report.accumulatedRevenue || 0);
+    const paidEl = document.getElementById('report-paid-orders-count');
+    if (paidEl) paidEl.textContent = Number(report.paidOrdersCount) || 0;
+    const pendCountEl = document.getElementById('report-pending-orders-count');
+    if (pendCountEl) pendCountEl.textContent = Number(report.pendingOrders?.count) || 0;
+
+    // 1. Ventas por Período
+    const periodTbody = document.getElementById('report-sales-period-tbody');
+    if (periodTbody) {
+        const rows = Array.isArray(report.salesByPeriod) ? report.salesByPeriod : [];
+        periodTbody.innerHTML = rows.length
+            ? rows.map(r => `
+                <tr>
+                    <td><strong>${escapeHtml(r.period)}</strong></td>
+                    <td>${escapeHtml(r.month)}</td>
+                    <td>${Number(r.ordersCount) || 0}</td>
+                    <td><strong>${escapeHtml(formatCurrency(r.revenue))}</strong></td>
+                </tr>
+            `).join('')
+            : '<tr><td colspan="4">Sin ventas pagadas en el período seleccionado.</td></tr>';
+    }
+
+    // 2. Productos Más Vendidos
+    const topProdTbody = document.getElementById('report-top-products-tbody');
+    if (topProdTbody) {
+        const prods = Array.isArray(report.topProducts) ? report.topProducts : [];
+        topProdTbody.innerHTML = prods.length
+            ? prods.map(p => `
+                <tr>
+                    <td><strong>${escapeHtml(p.name)}</strong></td>
+                    <td>${Number(p.quantity) || 0} u.</td>
+                    <td><strong>${escapeHtml(formatCurrency(p.revenue))}</strong></td>
+                </tr>
+            `).join('')
+            : '<tr><td colspan="3">Sin productos vendidos en el período.</td></tr>';
+    }
+
+    // 3. Clientes Frecuentes
+    const clientsTbody = document.getElementById('report-top-clients-tbody');
+    if (clientsTbody) {
+        const clients = Array.isArray(report.frequentClients) ? report.frequentClients : [];
+        clientsTbody.innerHTML = clients.length
+            ? clients.map(c => `
+                <tr>
+                    <td>
+                        <strong>${escapeHtml(c.name)}</strong>
+                        <span class="sub-meta">${escapeHtml(c.email)}</span>
+                    </td>
+                    <td>${Number(c.ordersCount) || 0} pedido(s)</td>
+                    <td><strong>${escapeHtml(formatCurrency(c.totalSpent))}</strong></td>
+                </tr>
+            `).join('')
+            : '<tr><td colspan="3">Sin clientes frecuentes registrados en el período.</td></tr>';
+    }
+
+    // 4. Pedidos Pendientes (Pago o Entrega)
+    const pendingTbody = document.getElementById('report-pending-orders-tbody');
+    if (pendingTbody) {
+        const pendingOrders = Array.isArray(report.pendingOrders?.orders) ? report.pendingOrders.orders : [];
+        pendingTbody.innerHTML = pendingOrders.length
+            ? pendingOrders.map(o => `
+                <tr>
+                    <td>
+                        <strong>${escapeHtml(o.folio)}</strong>
+                        <span class="sub-meta">${escapeHtml(formatDateTime(o.createdAt))}</span>
+                    </td>
+                    <td>
+                        <strong>${escapeHtml(o.customerName)}</strong>
+                        <span class="sub-meta">${escapeHtml(o.customerEmail)}</span>
+                    </td>
+                    <td>${escapeHtml(o.status)}</td>
+                    <td><span class="${o.isPaid ? 'badge-ok' : 'badge-warn'}">${escapeHtml(o.isPaid ? 'PAGADO' : o.paymentStatus)}</span></td>
+                    <td><strong>${escapeHtml(formatCurrency(o.total))}</strong></td>
+                </tr>
+            `).join('')
+            : '<tr><td colspan="5">No hay pedidos pendientes en este período.</td></tr>';
+    }
+}
+
 function renderReports(orders, quotes) {
     bindQuoteLogoModalEvents();
-    const prodCounts = {};
-    const clientCounts = {};
-
-    // Contabilizar en reportes de ventas únicamente pedidos pagados
-    const paidOrders = (Array.isArray(orders) ? orders : []).filter(isPaidStatus);
-    paidOrders.forEach(o => {
-        const items = Array.isArray(o.items) && o.items.length > 0 ? o.items : (o.order ? [o.order] : []);
-        items.forEach(it => {
-            const g = it.garmentName || 'Otro';
-            prodCounts[g] = (prodCounts[g] || 0) + (Number(it.quantity) || 1);
-        });
-        const c = o.customer_name || o.user?.name || 'Cliente';
-        clientCounts[c] = (clientCounts[c] || 0) + 1;
-    });
-
-    document.getElementById('report-top-products').innerHTML =
-        Object.entries(prodCounts).map(([k, v]) => `<li><strong>${escapeHtml(k)}</strong>: ${v} unidad(es)</li>`).join('') || '<li>Sin ventas aún</li>';
-
-    document.getElementById('report-top-clients').innerHTML =
-        Object.entries(clientCounts).map(([k, v]) => `<li><strong>${escapeHtml(k)}</strong>: ${v} pedido(s)</li>`).join('') || '<li>Sin clientes aún</li>';
+    if (adminState.salesReport) {
+        renderSalesReportTables(adminState.salesReport);
+    }
 
     const quotesListEl = document.getElementById('report-quotes-list');
     if (!quotesListEl) return;

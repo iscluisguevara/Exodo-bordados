@@ -776,6 +776,57 @@ th {
     background: #FAF8F5;
 }
 
+/* Reportes de Ventas RF-14 */
+.report-date-field {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--muted);
+}
+
+.report-summary-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 0.85rem;
+    margin: 1rem 0 1.25rem;
+}
+
+.report-kpi-mini {
+    background: #FAF8F5;
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    padding: 0.9rem 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+}
+
+.report-kpi-mini span {
+    font-size: 0.68rem;
+    letter-spacing: 0.8px;
+    color: var(--muted);
+    font-weight: 700;
+}
+
+.report-kpi-mini strong {
+    font-size: 1.35rem;
+    color: var(--ink);
+}
+
+.reports-tables-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+    gap: 1rem;
+}
+
+@media (max-width: 720px) {
+    .reports-tables-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
 /* MODAL DETALLE DE PEDIDO */
 .modal-backdrop {
     position: fixed;

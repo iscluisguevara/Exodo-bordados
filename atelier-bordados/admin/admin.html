@@ -96,31 +96,31 @@
 
     <!-- VISTA 2: PANEL GERENCIAL Y GESTIÓN DE PEDIDOS (OCULTO HASTA AUTENTICAR) -->
     <main id="admin-dashboard-view" class="admin-container is-hidden" hidden>
-        <!-- DASHBOARD KPI (RF-18) -->
+        <!-- DASHBOARD KPI (RF-18 — 6 INDICADORES REALES DESDE SUPABASE) -->
         <section class="kpi-grid">
             <div class="kpi-card">
                 <span class="kpi-label">VENTAS TOTALES</span>
                 <strong id="kpi-sales">$0 MXN</strong>
             </div>
             <div class="kpi-card">
-                <span class="kpi-label">PEDIDOS REGISTRADOS</span>
+                <span class="kpi-label">PEDIDOS DEL MES</span>
                 <strong id="kpi-orders">0</strong>
             </div>
             <div class="kpi-card">
-                <span class="kpi-label">EN TALLER / ACTIVOS</span>
+                <span class="kpi-label">EN PRODUCCIÓN</span>
                 <strong id="kpi-production">0</strong>
             </div>
             <div class="kpi-card">
-                <span class="kpi-label">ENTREGADOS</span>
-                <strong id="kpi-delivered">0</strong>
-            </div>
-            <div class="kpi-card">
-                <span class="kpi-label">CLIENTES ÚNICOS</span>
-                <strong id="kpi-clients">0</strong>
-            </div>
-            <div class="kpi-card">
-                <span class="kpi-label">INVENTARIO BASE</span>
+                <span class="kpi-label">INVENTARIO DISPONIBLE</span>
                 <strong id="kpi-stock">0 u.</strong>
+            </div>
+            <div class="kpi-card">
+                <span class="kpi-label">COTIZACIONES PENDIENTES</span>
+                <strong id="kpi-quotes">0</strong>
+            </div>
+            <div class="kpi-card">
+                <span class="kpi-label">CLIENTES REGISTRADOS</span>
+                <strong id="kpi-clients">0</strong>
             </div>
         </section>
 
@@ -381,22 +381,123 @@
             </div>
         </section>
 
-        <!-- TAB 5: REPORTES DE VENTAS -->
+        <!-- TAB 5: REPORTES DE VENTAS (RF-14 — CON FILTRO DE FECHAS Y TABLAS REALES) -->
         <section class="tab-panel" id="tab-reports">
-            <h2>Resumen Ejecutivo y Reportes</h2>
-            <div class="reports-grid">
+            <div class="panel-header-row">
+                <div>
+                    <h2>Reportes de Ventas (RF-14)</h2>
+                    <p class="panel-subtitle">Consulta ingresos acumulados, ventas por período, productos más vendidos, clientes frecuentes y pedidos pendientes desde Supabase.</p>
+                </div>
+                <form id="sales-report-filter-form" class="orders-toolbar">
+                    <label class="report-date-field">
+                        <span>Desde</span>
+                        <input type="date" id="report-from-date" class="toolbar-input" style="min-width:150px;">
+                    </label>
+                    <label class="report-date-field">
+                        <span>Hasta</span>
+                        <input type="date" id="report-to-date" class="toolbar-input" style="min-width:150px;">
+                    </label>
+                    <button type="submit" id="btn-filter-sales-report" class="btn-dark">Filtrar</button>
+                    <button type="button" id="btn-reset-sales-report" class="btn-outline">Limpiar</button>
+                </form>
+            </div>
+
+            <!-- RESUMEN DEL PERÍODO SELECCIONADO -->
+            <div class="report-summary-strip">
+                <div class="report-kpi-mini">
+                    <span>INGRESOS ACUMULADOS (PAGADOS)</span>
+                    <strong id="report-accumulated-revenue">$0.00 MXN</strong>
+                </div>
+                <div class="report-kpi-mini">
+                    <span>PEDIDOS PAGADOS EN PERÍODO</span>
+                    <strong id="report-paid-orders-count">0</strong>
+                </div>
+                <div class="report-kpi-mini">
+                    <span>PENDIENTES DE PAGO / ENTREGA</span>
+                    <strong id="report-pending-orders-count">0</strong>
+                </div>
+            </div>
+
+            <div class="reports-tables-grid">
+                <div class="report-box">
+                    <h3>Ventas por Período (Solo Pagados)</h3>
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Fecha</th>
+                                    <th>Mes</th>
+                                    <th>Pedidos</th>
+                                    <th>Ingresos</th>
+                                </tr>
+                            </thead>
+                            <tbody id="report-sales-period-tbody">
+                                <tr><td colspan="4">Cargando reporte...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
                 <div class="report-box">
                     <h3>Productos Más Vendidos</h3>
-                    <ul id="report-top-products"></ul>
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Producto</th>
+                                    <th>Cantidad</th>
+                                    <th>Monto</th>
+                                </tr>
+                            </thead>
+                            <tbody id="report-top-products-tbody">
+                                <tr><td colspan="3">Cargando productos...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
                 </div>
+
                 <div class="report-box">
                     <h3>Clientes Frecuentes</h3>
-                    <ul id="report-top-clients"></ul>
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Cliente</th>
+                                    <th>Pedidos</th>
+                                    <th>Total Gastado</th>
+                                </tr>
+                            </thead>
+                            <tbody id="report-top-clients-tbody">
+                                <tr><td colspan="3">Cargando clientes...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
                 </div>
+
                 <div class="report-box">
-                    <h3>Cotizaciones Especiales Recibidas</h3>
-                    <ul id="report-quotes-list"></ul>
+                    <h3>Pedidos Pendientes (Pago o Entrega)</h3>
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Folio</th>
+                                    <th>Cliente</th>
+                                    <th>Etapa</th>
+                                    <th>Pago</th>
+                                    <th>Total</th>
+                                </tr>
+                            </thead>
+                            <tbody id="report-pending-orders-tbody">
+                                <tr><td colspan="5">Cargando pendientes...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
                 </div>
+            </div>
+
+            <div class="report-box" style="margin-top: 1.25rem;">
+                <h3>Cotizaciones Especiales Recibidas</h3>
+                <ul id="report-quotes-list"></ul>
             </div>
         </section>
     </main>
@@ -442,6 +543,6 @@
     <!-- NOTIFICACIÓN TOAST -->
     <div id="admin-toast" class="admin-toast is-hidden" hidden></div>
 
-    <script src="admin.js?v=20261201b"></script>
+    <script src="admin.js?v=20261201c"></script>
 </body>
 </html>

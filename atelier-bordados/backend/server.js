@@ -2936,46 +2936,263 @@ app.get('/api/orders', requireRole(STAFF_ROLES), async (req, res) => {
 });
 
 /**
- * 5D-1. REPORTE DE VENTAS Y KPIs (GET /api/admin/reports)
- * Suma en totalSales ÚNICAMENTE pedidos con payment_status pagado (PAGADO, PAGADO_SIMULADO, approved, paid).
+ * 5D-0. DASHBOARD ADMINISTRATIVO COMPLETO (GET /api/admin/dashboard — RF-18)
+ * Protegido: Administrador, Ventas, Producción.
+ * Devuelve exactamente los 6 indicadores reales directamente desde Supabase PostgreSQL.
  */
-app.get('/api/admin/reports', requireRole(['Administrador', 'Ventas']), async (req, res) => {
+app.get('/api/admin/dashboard', requireRole(['Administrador', 'Ventas', 'Producción']), async (req, res) => {
     try {
-        const allOrders = await listOrdersFromStore();
-        const paidOrders = allOrders.filter(o => isPaidPaymentStatus(o.payment_status || o.payment?.status));
-        const totalSales = Math.round(
-            paidOrders.reduce((acc, o) => acc + (Number(o.total ?? o.pricing?.total ?? 0) || 0), 0) * 100
-        ) / 100;
-
-        const productCounts = {};
-        const clientCounts = {};
-        paidOrders.forEach(o => {
-            const items = Array.isArray(o.items) && o.items.length > 0 ? o.items : (o.order ? [o.order] : []);
-            items.forEach(it => {
-                const name = it.garmentName || 'Otro';
-                productCounts[name] = (productCounts[name] || 0) + (Number(it.quantity) || 1);
+        if (!IS_SUPABASE_CONFIGURED || !dbPool) {
+            return res.status(503).json({
+                success: false,
+                error: 'Base de datos Supabase no configurada en el servidor.'
             });
-            const client = o.customer_name || o.user?.name || 'Cliente';
-            clientCounts[client] = (clientCounts[client] || 0) + 1;
-        });
+        }
+
+        const [orderCols] = await Promise.all([
+            ensureOrdersSchemaReady(),
+            ensureProductsTable(),
+            ensureInventoryMaterialsTable(),
+            ensureQuotesTableReady()
+        ]);
+
+        const hasStatusCol = !orderCols || orderCols.has('status');
+        const hasProdStageCol = !orderCols || orderCols.has('production_stage');
+        const stageExpr = hasStatusCol && hasProdStageCol
+            ? "COALESCE(NULLIF(TRIM(status::text), ''), production_stage::text, 'Cotización')"
+            : (hasStatusCol
+                  ? "COALESCE(status::text, 'Cotización')"
+                  : "COALESCE(production_stage::text, 'Cotización')");
+
+        const [ordersMetricsRes, prodStockRes, matStockRes, quotesCountRes, clientsCountRes] = await Promise.all([
+            dbPool.query(`
+                SELECT
+                    COUNT(*) FILTER (
+                        WHERE date_trunc('month', created_at) = date_trunc('month', NOW())
+                    )::int AS orders_this_month,
+                    COALESCE(SUM(COALESCE(total::numeric, 0)) FILTER (
+                        WHERE LOWER(COALESCE(payment_status::text, '')) IN ('pagado', 'pagado_simulado', 'approved', 'paid')
+                    ), 0)::numeric(14, 2) AS total_sales,
+                    COUNT(*) FILTER (
+                        WHERE ${stageExpr} IN (
+                            'Diseño aprobado',
+                            'En producción',
+                            'En bordado o impresión',
+                            'Bordado/Impresión',
+                            'Empaque'
+                        )
+                    )::int AS orders_in_production
+                FROM public.orders
+            `),
+            dbPool.query('SELECT COALESCE(SUM(GREATEST(COALESCE(stock, 0), 0)), 0)::int AS total FROM public.products'),
+            dbPool.query('SELECT COALESCE(SUM(GREATEST(COALESCE(stock, 0), 0)), 0)::int AS total FROM public.inventory_materials'),
+            dbPool.query('SELECT COUNT(*)::int AS total FROM public.quotes'),
+            dbPool.query("SELECT COUNT(*)::int AS total FROM public.users WHERE LOWER(TRIM(COALESCE(role::text, ''))) = 'cliente'")
+        ]);
+
+        const om = ordersMetricsRes.rows[0] || {};
+        const ordersThisMonth = Number(om.orders_this_month) || 0;
+        const totalSales = Math.round((Number(om.total_sales) || 0) * 100) / 100;
+        const ordersInProduction = Number(om.orders_in_production) || 0;
+        const availableInventory =
+            (Number(prodStockRes.rows[0]?.total) || 0) + (Number(matStockRes.rows[0]?.total) || 0);
+        const pendingQuotes = Number(quotesCountRes.rows[0]?.total) || 0;
+        const registeredClients = Number(clientsCountRes.rows[0]?.total) || 0;
 
         return res.status(200).json({
             success: true,
+            ordersThisMonth,
             totalSales,
-            totalOrders: allOrders.length,
-            paidOrdersCount: paidOrders.length,
-            pendingOrdersCount: allOrders.length - paidOrders.length,
-            topProducts: productCounts,
-            topClients: clientCounts
+            ordersInProduction,
+            availableInventory,
+            pendingQuotes,
+            registeredClients
         });
     } catch (error) {
-        console.error('Error en GET /api/admin/reports:', error);
+        console.error('[GET /api/admin/dashboard Error]:', error);
         return res.status(500).json({
             success: false,
-            error: error.message || 'No se pudo generar el reporte de ventas.'
+            error: error.message || 'No se pudieron consultar los indicadores del dashboard en Supabase.'
         });
     }
 });
+
+/**
+ * 5D-1. REPORTES DE VENTAS CON FILTRO DE FECHAS (GET /api/admin/reports/sales — RF-14)
+ * Protegido: Administrador, Ventas.
+ * Acepta ?from=YYYY-MM-DD&to=YYYY-MM-DD y consulta 100% PostgreSQL (Supabase) con casts explícitos.
+ */
+const salesReportHandler = async (req, res) => {
+    try {
+        if (!IS_SUPABASE_CONFIGURED || !dbPool) {
+            return res.status(503).json({
+                success: false,
+                error: 'Base de datos Supabase no configurada en el servidor.'
+            });
+        }
+
+        const fromParam = String(req.query?.from || '').trim();
+        const toParam = String(req.query?.to || '').trim();
+        const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
+
+        if (fromParam && !isoDateRe.test(fromParam)) {
+            return res.status(400).json({ success: false, error: 'El parámetro "from" debe tener formato YYYY-MM-DD.' });
+        }
+        if (toParam && !isoDateRe.test(toParam)) {
+            return res.status(400).json({ success: false, error: 'El parámetro "to" debe tener formato YYYY-MM-DD.' });
+        }
+
+        await ensureOrdersSchemaReady();
+
+        const whereParts = [];
+        const params = [];
+
+        if (fromParam) {
+            params.push(fromParam);
+            whereParts.push(`created_at::date >= ($${params.length}::text)::date`);
+        }
+        if (toParam) {
+            params.push(toParam);
+            whereParts.push(`created_at::date <= ($${params.length}::text)::date`);
+        }
+
+        const baseWhereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
+        const paidCondition = "LOWER(COALESCE(payment_status::text, '')) IN ('pagado', 'pagado_simulado', 'approved', 'paid')";
+        const paidWhereSql = whereParts.length > 0
+            ? `WHERE ${paidCondition} AND ${whereParts.join(' AND ')}`
+            : `WHERE ${paidCondition}`;
+
+        const [ordersRes, periodRes, revRes] = await Promise.all([
+            dbPool.query(
+                `SELECT * FROM public.orders ${baseWhereSql} ORDER BY created_at DESC, id DESC`,
+                params
+            ),
+            dbPool.query(
+                `SELECT
+                    TO_CHAR(created_at, 'YYYY-MM-DD') AS period,
+                    TO_CHAR(created_at, 'YYYY-MM') AS month,
+                    COUNT(*)::int AS orders_count,
+                    COALESCE(SUM(COALESCE(total::numeric, 0)), 0)::numeric(14, 2) AS revenue
+                 FROM public.orders
+                 ${paidWhereSql}
+                 GROUP BY TO_CHAR(created_at, 'YYYY-MM-DD'), TO_CHAR(created_at, 'YYYY-MM')
+                 ORDER BY period DESC`,
+                params
+            ),
+            dbPool.query(
+                `SELECT
+                    COUNT(*)::int AS paid_orders_count,
+                    COALESCE(SUM(COALESCE(total::numeric, 0)), 0)::numeric(14, 2) AS accumulated_revenue
+                 FROM public.orders
+                 ${paidWhereSql}`,
+                params
+            )
+        ]);
+
+        const allOrders = ordersRes.rows.map(mapOrderRowToRecord);
+        const paidOrders = allOrders.filter(o => isPaidPaymentStatus(o.payment_status || o.payment?.status));
+
+        const accumulatedRevenue = Math.round((Number(revRes.rows[0]?.accumulated_revenue) || 0) * 100) / 100;
+        const paidOrdersCount = Number(revRes.rows[0]?.paid_orders_count) || paidOrders.length;
+
+        const salesByPeriod = periodRes.rows.map(r => ({
+            period: r.period,
+            month: r.month,
+            ordersCount: Number(r.orders_count) || 0,
+            revenue: Math.round((Number(r.revenue) || 0) * 100) / 100
+        }));
+
+        const productMap = new Map();
+        const clientMap = new Map();
+
+        paidOrders.forEach(o => {
+            const orderTotal = Number(o.total ?? o.pricing?.total ?? 0) || 0;
+            const items = Array.isArray(o.items) && o.items.length > 0 ? o.items : (o.order ? [o.order] : []);
+            items.forEach(it => {
+                const name = String(it.garmentName || 'Prenda Personalizada').trim();
+                const qty = Math.max(1, parseInt(it.quantity, 10) || 1);
+                const lineAmount = Number(it.lineTotal ?? ((Number(it.unitPrice ?? it.price) || 0) * qty)) || 0;
+                const entry = productMap.get(name) || { name, quantity: 0, revenue: 0, ordersCount: 0 };
+                entry.quantity += qty;
+                entry.revenue = Math.round((entry.revenue + lineAmount) * 100) / 100;
+                entry.ordersCount += 1;
+                productMap.set(name, entry);
+            });
+
+            const email = String(o.customer_email || o.user?.email || '').trim().toLowerCase();
+            const clientName = String(o.customer_name || o.user?.name || 'Cliente').trim();
+            const clientKey = email || clientName.toLowerCase();
+            const cEntry = clientMap.get(clientKey) || {
+                name: clientName,
+                email: email || '—',
+                ordersCount: 0,
+                totalSpent: 0,
+                lastOrderAt: o.createdAt || o.created_at || null
+            };
+            cEntry.ordersCount += 1;
+            cEntry.totalSpent = Math.round((cEntry.totalSpent + orderTotal) * 100) / 100;
+            if (!cEntry.lastOrderAt || new Date(o.createdAt || o.created_at) > new Date(cEntry.lastOrderAt)) {
+                cEntry.lastOrderAt = o.createdAt || o.created_at || null;
+            }
+            clientMap.set(clientKey, cEntry);
+        });
+
+        const topProducts = Array.from(productMap.values()).sort(
+            (a, b) => b.quantity - a.quantity || b.revenue - a.revenue
+        );
+
+        const frequentClients = Array.from(clientMap.values()).sort(
+            (a, b) => b.ordersCount - a.ordersCount || b.totalSpent - a.totalSpent
+        );
+
+        const pendingList = allOrders
+            .filter(o => {
+                const isPaid = isPaidPaymentStatus(o.payment_status || o.payment?.status);
+                const stage = normalizeProductionStage(o.status || o.production_stage);
+                return !isPaid || stage !== 'Entregado';
+            })
+            .map(o => ({
+                folio: o.folio || o.orderId,
+                customerName: o.customer_name || o.user?.name || 'Cliente',
+                customerEmail: o.customer_email || o.user?.email || '',
+                status: normalizeProductionStage(o.status || o.production_stage),
+                paymentStatus: isPaidPaymentStatus(o.payment_status || o.payment?.status)
+                    ? 'PAGADO'
+                    : String(o.payment_status || o.payment?.status || 'pending'),
+                isPaid: isPaidPaymentStatus(o.payment_status || o.payment?.status),
+                total: Number(o.total ?? o.pricing?.total ?? 0) || 0,
+                createdAt: o.createdAt || o.created_at || null
+            }));
+
+        return res.status(200).json({
+            success: true,
+            filters: {
+                from: fromParam || null,
+                to: toParam || null
+            },
+            accumulatedRevenue,
+            totalSales: accumulatedRevenue,
+            totalOrders: allOrders.length,
+            paidOrdersCount,
+            salesByPeriod,
+            topProducts,
+            frequentClients,
+            pendingOrders: {
+                count: pendingList.length,
+                orders: pendingList
+            }
+        });
+    } catch (error) {
+        console.error('[GET /api/admin/reports/sales Error]:', error);
+        return res.status(500).json({
+            success: false,
+            error: error.message || 'No se pudo generar el reporte de ventas desde Supabase.'
+        });
+    }
+};
+
+app.get('/api/admin/reports/sales', requireRole(['Administrador', 'Ventas']), salesReportHandler);
+app.get('/api/admin/reports', requireRole(['Administrador', 'Ventas']), salesReportHandler);
 
 /**
  * 5D-2. PEDIDOS DEL CLIENTE AUTENTICADO (GET /api/orders/my-orders — RF-09)
