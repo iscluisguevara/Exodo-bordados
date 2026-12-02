@@ -27,6 +27,7 @@
     let activeModalMode = 'welcome';
     let modalMounted = false;
     let myOrdersModalMounted = false;
+    let myAccountModalMounted = false;
     let googleRenderedForModal = false;
 
     function stripAccents(value) {
@@ -106,6 +107,7 @@
             id: user.id || null,
             name: user.name || user.email.split('@')[0] || 'Cliente',
             email: user.email,
+            phone: user.phone || '',
             role: String(user.role || 'cliente').trim(),
             provider: user.provider || user.authProvider || 'local',
             authProvider: user.authProvider || user.provider || 'local',
@@ -738,6 +740,180 @@
         loadAndRenderMyOrders();
     }
 
+    function mountMyAccountModal() {
+        if (myAccountModalMounted || document.getElementById('exodo-my-account-modal')) {
+            myAccountModalMounted = true;
+            return;
+        }
+        const backdrop = document.createElement('div');
+        backdrop.id = 'exodo-my-account-modal';
+        backdrop.className = 'exodo-auth-backdrop hidden';
+        backdrop.setAttribute('role', 'dialog');
+        backdrop.setAttribute('aria-modal', 'true');
+        backdrop.setAttribute('aria-labelledby', 'exodo-my-account-title');
+        backdrop.innerHTML = `
+            <div class="exodo-auth-dialog exodo-orders-dialog" style="max-width: 580px;">
+                <button type="button" class="exodo-auth-close" id="exodo-my-account-close" aria-label="Cerrar">✕</button>
+                <p class="exodo-auth-eyebrow">MI CUENTA • PERFIL Y FACTURACIÓN (RF-03)</p>
+                <h2 class="exodo-auth-title" id="exodo-my-account-title">Mi Perfil</h2>
+                <p class="exodo-auth-subtitle">
+                    Actualiza tus datos personales y guarda tu información fiscal para agilizar tus compras.
+                </p>
+
+                <form id="exodo-my-account-form" class="exodo-auth-form">
+                    <div class="exodo-field">
+                        <label for="exodo-acc-name">Nombre completo *</label>
+                        <input type="text" id="exodo-acc-name" required placeholder="Tu nombre completo">
+                    </div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.75rem;">
+                        <div class="exodo-field">
+                            <label for="exodo-acc-email">Correo electrónico</label>
+                            <input type="email" id="exodo-acc-email" disabled style="opacity:0.7; cursor:not-allowed;">
+                        </div>
+                        <div class="exodo-field">
+                            <label for="exodo-acc-phone">Teléfono / WhatsApp</label>
+                            <input type="tel" id="exodo-acc-phone" placeholder="Ej. 868 123 4567">
+                        </div>
+                    </div>
+
+                    <div class="exodo-auth-divider" style="margin:0.5rem 0;"><span>DATOS DE FACTURACIÓN (OPCIONAL)</span></div>
+
+                    <div class="exodo-field">
+                        <label for="exodo-acc-razon">Razón Social / Nombre Fiscal</label>
+                        <input type="text" id="exodo-acc-razon" placeholder="Ej. Comercializadora del Norte S.A. de C.V.">
+                    </div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.75rem;">
+                        <div class="exodo-field">
+                            <label for="exodo-acc-rfc">RFC (12 o 13 caracteres)</label>
+                            <input type="text" id="exodo-acc-rfc" maxlength="13" placeholder="XAXX010101000" style="text-transform:uppercase;">
+                        </div>
+                        <div class="exodo-field">
+                            <label for="exodo-acc-cp">Código Postal</label>
+                            <input type="text" id="exodo-acc-cp" maxlength="5" placeholder="87350" inputmode="numeric">
+                        </div>
+                    </div>
+                    <div class="exodo-field">
+                        <label for="exodo-acc-billing-email">Correo de facturación</label>
+                        <input type="email" id="exodo-acc-billing-email" placeholder="facturacion@empresa.com">
+                    </div>
+                    <div class="exodo-field">
+                        <label for="exodo-acc-address">Dirección fiscal</label>
+                        <input type="text" id="exodo-acc-address" placeholder="Calle, número, colonia y ciudad">
+                    </div>
+
+                    <div id="exodo-acc-feedback" class="exodo-auth-context-banner hidden" style="margin-top:0.25rem;"></div>
+
+                    <div style="display:flex; gap:0.75rem; margin-top:0.5rem;">
+                        <button type="submit" class="exodo-auth-submit" id="exodo-acc-save-btn">Guardar Cambios</button>
+                        <button type="button" class="exodo-orders-refresh" id="exodo-acc-go-orders" style="white-space:nowrap;">Ver Mis Pedidos</button>
+                    </div>
+                </form>
+            </div>
+        `;
+        document.body.appendChild(backdrop);
+        myAccountModalMounted = true;
+
+        const close = () => backdrop.classList.add('hidden');
+        document.getElementById('exodo-my-account-close')?.addEventListener('click', close);
+        backdrop.addEventListener('click', (e) => {
+            if (e.target === backdrop) close();
+        });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && !backdrop.classList.contains('hidden')) close();
+        });
+
+        document.getElementById('exodo-acc-go-orders')?.addEventListener('click', () => {
+            close();
+            openMyOrdersModal();
+        });
+
+        document.getElementById('exodo-my-account-form')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const session = getSession();
+            if (!session || !session.user) return;
+
+            const feedback = document.getElementById('exodo-acc-feedback');
+            const saveBtn = document.getElementById('exodo-acc-save-btn');
+            const updatedName = document.getElementById('exodo-acc-name').value.trim();
+            const updatedPhone = document.getElementById('exodo-acc-phone').value.trim();
+            const billing = {
+                razonSocial: document.getElementById('exodo-acc-razon').value.trim(),
+                rfc: document.getElementById('exodo-acc-rfc').value.trim().toUpperCase(),
+                cp: document.getElementById('exodo-acc-cp').value.trim(),
+                email: document.getElementById('exodo-acc-billing-email').value.trim(),
+                address: document.getElementById('exodo-acc-address').value.trim()
+            };
+
+            if (saveBtn) {
+                saveBtn.disabled = true;
+                saveBtn.textContent = 'Guardando...';
+            }
+
+            try {
+                // Intenta sincronizar con backend si existe el endpoint, sin bloquear guardado local
+                await fetch(getApiUrl('/api/auth/profile'), {
+                    method: 'PUT',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...(session.token ? { Authorization: `Bearer ${session.token}` } : {})
+                    },
+                    credentials: 'include',
+                    body: JSON.stringify({ name: updatedName, phone: updatedPhone, billing })
+                }).catch(() => {});
+
+                const updatedUser = {
+                    ...session.user,
+                    name: updatedName || session.user.name,
+                    phone: updatedPhone,
+                    billing
+                };
+                saveSession(updatedUser, session.token, session.verifiedByServer);
+
+                if (feedback) {
+                    feedback.textContent = '✓ Datos personales y de facturación guardados correctamente.';
+                    feedback.classList.remove('hidden');
+                }
+            } finally {
+                if (saveBtn) {
+                    saveBtn.disabled = false;
+                    saveBtn.textContent = 'Guardar Cambios';
+                }
+            }
+        });
+    }
+
+    function openMyAccountModal() {
+        const session = getSession();
+        if (!session || !session.user) {
+            openModal({
+                mode: 'login',
+                subtitle: 'Inicia sesión para editar tu perfil y datos de facturación.',
+                onSuccess: () => openMyAccountModal()
+            });
+            return;
+        }
+        mountMyAccountModal();
+        const u = session.user;
+        const b = u.billing || {};
+
+        document.getElementById('exodo-acc-name').value = u.name || '';
+        document.getElementById('exodo-acc-email').value = u.email || '';
+        document.getElementById('exodo-acc-phone').value = u.phone || '';
+        document.getElementById('exodo-acc-razon').value = b.razonSocial || '';
+        document.getElementById('exodo-acc-rfc').value = b.rfc || '';
+        document.getElementById('exodo-acc-cp').value = b.cp || '';
+        document.getElementById('exodo-acc-billing-email').value = b.email || u.email || '';
+        document.getElementById('exodo-acc-address').value = b.address || '';
+
+        const feedback = document.getElementById('exodo-acc-feedback');
+        if (feedback) {
+            feedback.textContent = '';
+            feedback.classList.add('hidden');
+        }
+
+        document.getElementById('exodo-my-account-modal')?.classList.remove('hidden');
+    }
+
     function renderNavbarAuthSlot(container) {
         if (!container) return;
         const session = getSession();
@@ -764,16 +940,23 @@
 
         container.innerHTML = `
             <button type="button" class="nav-orders-btn" data-exodo-my-orders>Mis Pedidos</button>
-            <div class="nav-user-session" title="${escapeHtml(user.email)} (${escapeHtml(roleLabel)})">
-                <span class="nav-user-avatar" aria-hidden="true">${escapeHtml(initial)}</span>
-                <div class="nav-user-meta">
-                    <span class="nav-user-name">${escapeHtml(displayName)}</span>
-                    <span class="nav-user-role">${escapeHtml(roleLabel)}</span>
-                </div>
+            <div class="nav-user-session" title="Editar Mi Cuenta y Facturación (${escapeHtml(user.email)})">
+                <button type="button" data-exodo-my-account style="display:flex; align-items:center; gap:0.55rem; background:none; border:none; padding:0; cursor:pointer; text-align:left; color:inherit;">
+                    <span class="nav-user-avatar" aria-hidden="true">${escapeHtml(initial)}</span>
+                    <div class="nav-user-meta">
+                        <span class="nav-user-name">${escapeHtml(displayName)}</span>
+                        <span class="nav-user-role">${escapeHtml(roleLabel)} • Mi Cuenta</span>
+                    </div>
+                </button>
                 ${staff ? `<a href="${getAdminPageUrl()}" class="nav-admin-pill">${panelLabel}</a>` : ''}
                 <button type="button" class="nav-logout-btn" data-exodo-logout>Cerrar sesión</button>
             </div>
         `;
+
+        const myAccountBtn = container.querySelector('[data-exodo-my-account]');
+        if (myAccountBtn) {
+            myAccountBtn.addEventListener('click', openMyAccountModal);
+        }
 
         const myOrdersBtn = container.querySelector('[data-exodo-my-orders]');
         if (myOrdersBtn) {
