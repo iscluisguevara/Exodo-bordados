@@ -18,8 +18,8 @@ const ALL_ROLES = ['Administrador', 'Diseñador', 'Producción', 'Ventas', 'clie
 const ROLE_ALLOWED_TABS = {
     administrador: ['orders', 'quotes', 'products', 'inventory', 'coupons', 'users', 'reports'],
     disenador: ['orders', 'quotes'],
-    produccion: ['orders', 'inventory'],
-    ventas: ['orders', 'quotes', 'reports']
+    produccion: ['orders', 'products', 'inventory'],
+    ventas: ['orders', 'quotes', 'products', 'inventory', 'reports']
 };
 
 const ADMIN_TOKEN_STORAGE_KEY = 'exodo_admin_session_token';
@@ -570,6 +570,14 @@ function setupOrdersToolbar() {
             showToast('Usuarios sincronizados desde Supabase.');
         });
     }
+
+    const refreshInventoryBtn = document.getElementById('btn-refresh-inventory');
+    if (refreshInventoryBtn) {
+        refreshInventoryBtn.addEventListener('click', async () => {
+            await loadAllDashboardData();
+            showToast('Inventario sincronizado desde Supabase.');
+        });
+    }
 }
 
 async function loadAllDashboardData() {
@@ -583,28 +591,40 @@ async function loadAllDashboardData() {
     const canSeeCoupons = allowedTabs.includes('coupons');
     const canSeeUsers = roleKey === 'administrador';
 
-    const [orders, products, inventory, coupons, quotes, usersPayload] = await Promise.all([
+    const [orders, productsPayload, inventoryPayload, coupons, quotes, usersPayload] = await Promise.all([
         apiFetch('/api/orders').then(r => r.ok ? r.json() : []).catch(() => []),
-        canSeeProducts ? apiFetch('/api/products').then(r => r.ok ? r.json() : []).catch(() => []) : Promise.resolve([]),
-        canSeeInventory ? apiFetch('/api/inventory').then(r => r.ok ? r.json() : []).catch(() => []) : Promise.resolve([]),
+        canSeeProducts ? apiFetch('/api/admin/products').then(r => r.ok ? r.json() : { products: [] }).catch(() => ({ products: [] })) : Promise.resolve({ products: [] }),
+        canSeeInventory ? apiFetch('/api/admin/inventory').then(r => r.ok ? r.json() : { products: [], materials: [], lowStockAlerts: [] }).catch(() => ({ products: [], materials: [], lowStockAlerts: [] })) : Promise.resolve({ products: [], materials: [], lowStockAlerts: [] }),
         canSeeCoupons ? apiFetch('/api/coupons').then(r => r.ok ? r.json() : []).catch(() => []) : Promise.resolve([]),
         canSeeQuotes ? apiFetch('/api/quotes').then(r => r.ok ? r.json() : []).catch(() => []) : Promise.resolve([]),
         canSeeUsers ? apiFetch('/api/admin/users').then(r => r.ok ? r.json() : { users: [] }).catch(() => ({ users: [] })) : Promise.resolve({ users: [] })
     ]);
 
     adminState.orders = Array.isArray(orders) ? orders : [];
-    adminState.products = Array.isArray(products) ? products : [];
-    adminState.inventory = Array.isArray(inventory) ? inventory : [];
+    adminState.products = Array.isArray(productsPayload?.products)
+        ? productsPayload.products
+        : (Array.isArray(inventoryPayload?.products) ? inventoryPayload.products : []);
+    adminState.inventory = Array.isArray(inventoryPayload?.materials) ? inventoryPayload.materials : [];
+    adminState.inventoryProducts = Array.isArray(inventoryPayload?.products) ? inventoryPayload.products : adminState.products;
+    adminState.lowStockAlerts = Array.isArray(inventoryPayload?.lowStockAlerts) ? inventoryPayload.lowStockAlerts : [];
     adminState.coupons = Array.isArray(coupons) ? coupons : [];
     adminState.quotes = Array.isArray(quotes) ? quotes : [];
     adminState.users = Array.isArray(usersPayload?.users) ? usersPayload.users : [];
+
+    // Mostrar/ocultar controles de edición según rol
+    const isAdmin = roleKey === 'administrador';
+    const canEditStock = roleKey === 'administrador' || roleKey === 'produccion';
+    const prodFormEl = document.getElementById('product-form');
+    if (prodFormEl) prodFormEl.style.display = isAdmin ? '' : 'none';
+    const matFormEl = document.getElementById('material-form');
+    if (matFormEl) matFormEl.style.display = canEditStock ? '' : 'none';
 
     renderKPIs();
     renderStageSummaryBar();
     renderOrders();
     if (canSeeQuotes) renderQuotesPanel(adminState.quotes);
     if (canSeeProducts) renderProducts(adminState.products);
-    if (canSeeInventory) renderInventory(adminState.inventory);
+    if (canSeeInventory) renderInventory(adminState.inventory, adminState.inventoryProducts, adminState.lowStockAlerts);
     if (canSeeCoupons) renderCoupons(adminState.coupons);
     if (canSeeUsers) renderUsers();
     renderReports(adminState.orders, adminState.quotes);
@@ -1028,41 +1048,71 @@ function renderProducts(products) {
     const tbody = document.getElementById('products-tbody');
     if (!tbody) return;
     if (!products.length) {
-        tbody.innerHTML = '<tr><td colspan="6">No hay productos registrados.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7">No hay productos registrados.</td></tr>';
         return;
     }
 
-    tbody.innerHTML = products.map(p => `
-        <tr>
-            <td>${escapeHtml(p.id)}</td>
-            <td><strong>${escapeHtml(p.name)}</strong></td>
-            <td>${escapeHtml(p.category)}</td>
-            <td>$${Number(p.price).toLocaleString()} MXN</td>
-            <td>${escapeHtml(p.description || '')}</td>
-            <td>
-                <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                    <button type="button" class="btn-outline" data-edit-prod="${escapeHtml(p.id)}">Editar</button>
-                    <button type="button" class="btn-danger" data-del-prod="${escapeHtml(p.id)}" data-del-name="${escapeHtml(p.name)}">Eliminar</button>
-                </div>
-            </td>
-        </tr>
-    `).join('');
+    const canManage = adminState.user && isAdminRole(adminState.user.role);
 
-    tbody.querySelectorAll('[data-edit-prod]').forEach(btn => {
-        btn.addEventListener('click', () => {
-            startEditProduct(btn.getAttribute('data-edit-prod'));
-        });
-    });
+    tbody.innerHTML = products.map(p => {
+        const stock = Number(p.stock ?? 0);
+        const minStock = Number(p.min_stock ?? p.minStock ?? 5);
+        const isLow = stock <= minStock;
+        const isActive = p.is_active !== false;
+        const thumbHtml = p.image_url
+            ? `<img src="${escapeHtml(p.image_url)}" alt="${escapeHtml(p.name)}" class="prod-mini-thumb">`
+            : '';
 
-    tbody.querySelectorAll('[data-del-prod]').forEach(btn => {
-        btn.addEventListener('click', () => {
-            deleteProduct(btn.getAttribute('data-del-prod'), btn.getAttribute('data-del-name'));
+        return `
+            <tr>
+                <td>${escapeHtml(p.id)}</td>
+                <td>
+                    <div style="display:flex;align-items:center;">
+                        ${thumbHtml}
+                        <div>
+                            <strong>${escapeHtml(p.name)}</strong>
+                            <span class="sub-meta">${escapeHtml(p.description || '')}</span>
+                        </div>
+                    </div>
+                </td>
+                <td>${escapeHtml(p.category)}</td>
+                <td><strong>$${Number(p.price).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MXN</strong></td>
+                <td>
+                    <strong>${stock}</strong> / mín. ${minStock}
+                    ${isLow ? '<br><span class="badge-low">Stock Bajo</span>' : ''}
+                </td>
+                <td>
+                    <span class="${isActive ? 'badge-ok' : 'badge-warn'}">${isActive ? 'Activo' : 'Inactivo'}</span>
+                </td>
+                <td>
+                    ${canManage ? `
+                        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                            <button type="button" class="btn-outline" data-edit-prod="${escapeHtml(p.id)}">Editar</button>
+                            <button type="button" class="btn-danger" data-del-prod="${escapeHtml(p.id)}" data-del-name="${escapeHtml(p.name)}">Eliminar</button>
+                        </div>
+                    ` : '<span class="sub-meta">Solo lectura</span>'}
+                </td>
+            </tr>
+        `;
+    }).join('');
+
+    if (canManage) {
+        tbody.querySelectorAll('[data-edit-prod]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                startEditProduct(btn.getAttribute('data-edit-prod'));
+            });
         });
-    });
+
+        tbody.querySelectorAll('[data-del-prod]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                deleteProduct(btn.getAttribute('data-del-prod'), btn.getAttribute('data-del-name'));
+            });
+        });
+    }
 }
 
 function startEditProduct(id) {
-    const product = adminState.products.find(p => p.id === id);
+    const product = adminState.products.find(p => String(p.id) === String(id));
     if (!product) return;
 
     adminState.editingProductId = id;
@@ -1070,6 +1120,14 @@ function startEditProduct(id) {
     document.getElementById('prod-category').value = product.category || 'Impresión digital';
     document.getElementById('prod-price').value = product.price ?? '';
     document.getElementById('prod-desc').value = product.description || '';
+    const stockInput = document.getElementById('prod-stock');
+    if (stockInput) stockInput.value = product.stock ?? 0;
+    const minStockInput = document.getElementById('prod-min-stock');
+    if (minStockInput) minStockInput.value = product.min_stock ?? product.minStock ?? 5;
+    const imageInput = document.getElementById('prod-image-url');
+    if (imageInput) imageInput.value = product.image_url || '';
+    const activeInput = document.getElementById('prod-active');
+    if (activeInput) activeInput.checked = product.is_active !== false;
     const modelSelect = document.getElementById('prod-model3d');
     if (modelSelect) modelSelect.value = product.model3d || 'none';
 
@@ -1096,6 +1154,8 @@ function cancelEditProduct() {
     const form = document.getElementById('product-form');
     if (form) {
         form.reset();
+        const activeInput = document.getElementById('prod-active');
+        if (activeInput) activeInput.checked = true;
         const submitBtn = form.querySelector('button[type="submit"]');
         if (submitBtn) submitBtn.textContent = '+ Agregar Producto';
     }
@@ -1104,56 +1164,205 @@ function cancelEditProduct() {
 }
 
 async function deleteProduct(id, name) {
-    const confirmed = confirm(`¿Estás seguro de que quieres eliminar "${name}"?\nEsta acción no se puede deshacer.`);
+    const confirmed = confirm(`¿Eliminar o desactivar "${name}"?`);
     if (!confirmed) return;
 
     if (adminState.editingProductId === id) cancelEditProduct();
-    await apiFetch(`/api/products/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    loadAllDashboardData();
-    showToast(`Producto "${name}" eliminado.`);
+    const res = await apiFetch(`/api/admin/products/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+        showToast(data.error || `Error ${res.status} al eliminar producto.`, 4500);
+        return;
+    }
+    await loadAllDashboardData();
+    showToast(data.message || `Producto "${name}" eliminado.`);
 }
 
-function renderInventory(inventory) {
+function renderInventory(materials = [], products = [], lowStockAlerts = []) {
+    const roleKey = normalizeRoleKey(adminState.user?.role);
+    const canEditStock = roleKey === 'administrador' || roleKey === 'produccion';
+
+    // Banner de alertas de stock bajo
+    const banner = document.getElementById('inventory-low-stock-banner');
+    if (banner) {
+        if (Array.isArray(lowStockAlerts) && lowStockAlerts.length > 0) {
+            const itemsSummary = lowStockAlerts
+                .map(a => `<strong>${escapeHtml(a.name)}</strong> (${a.stock}/${a.min_stock} ${escapeHtml(a.unit || 'pzas')})`)
+                .join(' · ');
+            banner.innerHTML = `<strong>⚠ Alerta de Stock Bajo (${lowStockAlerts.length}):</strong> ${itemsSummary}`;
+            banner.hidden = false;
+            banner.classList.remove('is-hidden');
+        } else {
+            banner.innerHTML = '';
+            banner.hidden = true;
+            banner.classList.add('is-hidden');
+        }
+    }
+
+    // 1. Tabla de Stock de Productos Base
+    const prodTbody = document.getElementById('inventory-products-tbody');
+    if (prodTbody) {
+        if (!products.length) {
+            prodTbody.innerHTML = '<tr><td colspan="7">No hay productos registrados en catálogo.</td></tr>';
+        } else {
+            prodTbody.innerHTML = products.map(p => {
+                const stock = Number(p.stock ?? 0);
+                const minStock = Number(p.min_stock ?? p.minStock ?? 5);
+                const low = stock <= minStock;
+                return `
+                    <tr>
+                        <td>${escapeHtml(p.id)}</td>
+                        <td><strong>${escapeHtml(p.name)}</strong></td>
+                        <td>${escapeHtml(p.category)}</td>
+                        <td><strong>${stock}</strong> pzas</td>
+                        <td>${minStock} pzas</td>
+                        <td><span class="${low ? 'badge-low' : 'badge-ok'}">${low ? 'Stock Bajo' : 'Disponible'}</span></td>
+                        <td>
+                            ${canEditStock ? `
+                                <div class="stock-controls">
+                                    <button type="button" class="btn-step" data-prod-delta="-1" data-prod-id="${escapeHtml(p.id)}" title="Restar 1">−</button>
+                                    <button type="button" class="btn-step" data-prod-delta="1" data-prod-id="${escapeHtml(p.id)}" title="Sumar 1">+</button>
+                                    <input type="number" id="prod-stk-${escapeHtml(p.id)}" value="${stock}" min="0" style="width:68px; padding:4px;">
+                                    <button type="button" class="btn-small" data-save-prod-stock="${escapeHtml(p.id)}">Guardar</button>
+                                </div>
+                            ` : '<span class="sub-meta">Solo lectura</span>'}
+                        </td>
+                    </tr>
+                `;
+            }).join('');
+
+            if (canEditStock) {
+                prodTbody.querySelectorAll('[data-prod-delta]').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        adjustProductStock(btn.getAttribute('data-prod-id'), {
+                            delta: Number(btn.getAttribute('data-prod-delta'))
+                        });
+                    });
+                });
+                prodTbody.querySelectorAll('[data-save-prod-stock]').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        const id = btn.getAttribute('data-save-prod-stock');
+                        const input = document.getElementById(`prod-stk-${id}`);
+                        if (input) adjustProductStock(id, { stock: Number(input.value) });
+                    });
+                });
+            }
+        }
+    }
+
+    // 2. Tabla de Materiales e Insumos Internos
     const tbody = document.getElementById('inventory-tbody');
     if (!tbody) return;
-    if (!inventory.length) {
-        tbody.innerHTML = '<tr><td colspan="6">No hay insumos en inventario.</td></tr>';
+    if (!materials.length) {
+        tbody.innerHTML = '<tr><td colspan="7">No hay materiales registrados en inventario.</td></tr>';
         return;
     }
 
-    tbody.innerHTML = inventory.map(item => {
-        const low = Number(item.stock) <= Number(item.minStock);
+    tbody.innerHTML = materials.map(item => {
+        const stock = Number(item.stock ?? 0);
+        const minStock = Number(item.min_stock ?? item.minStock ?? 5);
+        const low = stock <= minStock;
+        const unit = item.unit || 'pzas';
         return `
             <tr>
                 <td>${escapeHtml(item.id)}</td>
-                <td><strong>${escapeHtml(item.item)}</strong></td>
-                <td>${escapeHtml(item.stock)} ${escapeHtml(item.unit)}</td>
-                <td>${escapeHtml(item.minStock)} ${escapeHtml(item.unit)}</td>
+                <td><strong>${escapeHtml(item.name || item.item)}</strong></td>
+                <td>${escapeHtml(item.category || 'Insumos')}</td>
+                <td><strong>${stock}</strong> ${escapeHtml(unit)}</td>
+                <td>${minStock} ${escapeHtml(unit)}</td>
                 <td><span class="${low ? 'badge-low' : 'badge-ok'}">${low ? 'Stock Bajo' : 'Disponible'}</span></td>
                 <td>
-                    <input type="number" id="stk-${escapeHtml(item.id)}" value="${escapeHtml(item.stock)}" style="width:70px; padding:4px;">
-                    <button class="btn-small" data-save-stock="${escapeHtml(item.id)}">Guardar</button>
+                    ${canEditStock ? `
+                        <div class="stock-controls">
+                            <button type="button" class="btn-step" data-mat-delta="-1" data-mat-id="${escapeHtml(item.id)}" title="Restar 1">−</button>
+                            <button type="button" class="btn-step" data-mat-delta="1" data-mat-id="${escapeHtml(item.id)}" title="Sumar 1">+</button>
+                            <input type="number" id="stk-${escapeHtml(item.id)}" value="${stock}" min="0" style="width:68px; padding:4px;">
+                            <button type="button" class="btn-small" data-save-stock="${escapeHtml(item.id)}">Guardar</button>
+                            <button type="button" class="btn-danger" data-del-mat="${escapeHtml(item.id)}" data-del-mat-name="${escapeHtml(item.name || item.item)}">✕</button>
+                        </div>
+                    ` : '<span class="sub-meta">Solo lectura</span>'}
                 </td>
             </tr>
         `;
     }).join('');
 
-    tbody.querySelectorAll('[data-save-stock]').forEach(btn => {
-        btn.addEventListener('click', () => {
-            updateStock(btn.getAttribute('data-save-stock'));
+    if (canEditStock) {
+        tbody.querySelectorAll('[data-mat-delta]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                adjustMaterialStock(btn.getAttribute('data-mat-id'), {
+                    delta: Number(btn.getAttribute('data-mat-delta'))
+                });
+            });
         });
-    });
+
+        tbody.querySelectorAll('[data-save-stock]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const id = btn.getAttribute('data-save-stock');
+                const inputEl = document.getElementById(`stk-${id}`);
+                if (inputEl) adjustMaterialStock(id, { stock: Number(inputEl.value) });
+            });
+        });
+
+        tbody.querySelectorAll('[data-del-mat]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                deleteMaterial(btn.getAttribute('data-del-mat'), btn.getAttribute('data-del-mat-name'));
+            });
+        });
+    }
 }
 
-async function updateStock(id) {
-    const inputEl = document.getElementById(`stk-${id}`);
-    if (!inputEl) return;
-    await apiFetch(`/api/inventory/${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ stock: inputEl.value })
-    });
-    loadAllDashboardData();
-    showToast(`Inventario ${id} actualizado.`);
+async function adjustProductStock(id, payload) {
+    try {
+        const res = await apiFetch(`/api/admin/inventory/products/${encodeURIComponent(id)}/stock`, {
+            method: 'PATCH',
+            body: JSON.stringify(payload)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+            showToast(data.error || 'No se pudo actualizar el stock del producto.', 4500);
+            return;
+        }
+        await loadAllDashboardData();
+        showToast(`Stock de ${data.product?.name || id}: ${data.product?.stock} pzas.`);
+    } catch (_) {
+        showToast('Error de conexión al actualizar stock de producto.');
+    }
+}
+
+async function adjustMaterialStock(id, payload) {
+    try {
+        const res = await apiFetch(`/api/admin/inventory/materials/${encodeURIComponent(id)}/stock`, {
+            method: 'PATCH',
+            body: JSON.stringify(payload)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+            showToast(data.error || 'No se pudo actualizar el stock del material.', 4500);
+            return;
+        }
+        await loadAllDashboardData();
+        showToast(`Stock de ${data.material?.name || id}: ${data.material?.stock} ${data.material?.unit || ''}.`);
+    } catch (_) {
+        showToast('Error de conexión al actualizar stock de material.');
+    }
+}
+
+async function deleteMaterial(id, name) {
+    if (!confirm(`¿Eliminar el material "${name}" del inventario?`)) return;
+    try {
+        const res = await apiFetch(`/api/admin/inventory/materials/${encodeURIComponent(id)}`, {
+            method: 'DELETE'
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+            showToast(data.error || 'No se pudo eliminar el material.', 4500);
+            return;
+        }
+        await loadAllDashboardData();
+        showToast(`Material "${name}" eliminado.`);
+    } catch (_) {
+        showToast('Error de conexión al eliminar el material.');
+    }
 }
 
 function renderCoupons(coupons) {
@@ -1504,6 +1713,7 @@ async function updateUserRole(userId, role) {
 
 function setupForms() {
     const productForm = document.getElementById('product-form');
+    const materialForm = document.getElementById('material-form');
     const couponForm = document.getElementById('coupon-form');
 
     if (productForm) {
@@ -1514,42 +1724,77 @@ function setupForms() {
             const payload = {
                 name: document.getElementById('prod-name').value.trim(),
                 category: document.getElementById('prod-category').value,
-                price: document.getElementById('prod-price').value,
+                price: Number(document.getElementById('prod-price').value),
+                stock: Number(document.getElementById('prod-stock')?.value ?? 0),
+                min_stock: Number(document.getElementById('prod-min-stock')?.value ?? 5),
+                image_url: document.getElementById('prod-image-url')?.value.trim() || null,
                 description: document.getElementById('prod-desc').value.trim(),
-                model3d: document.getElementById('prod-model3d').value
+                model3d: document.getElementById('prod-model3d').value,
+                is_active: document.getElementById('prod-active') ? document.getElementById('prod-active').checked : true
             };
 
             try {
                 if (adminState.editingProductId) {
-                    const res = await apiFetch(`/api/products/${encodeURIComponent(adminState.editingProductId)}/update`, {
-                        method: 'POST',
+                    const res = await apiFetch(`/api/admin/products/${encodeURIComponent(adminState.editingProductId)}`, {
+                        method: 'PUT',
                         body: JSON.stringify(payload)
                     });
                     if (res.ok) {
                         cancelEditProduct();
-                        showToast('Producto actualizado correctamente.');
+                        showToast('Producto actualizado correctamente en Supabase.');
                         await loadAllDashboardData();
                     } else {
                         const err = await res.json().catch(() => ({}));
-                        showToast(err.error || `Error ${res.status} al actualizar.`);
+                        showToast(err.error || `Error ${res.status} al actualizar.`, 4500);
                     }
                 } else {
-                    const res = await apiFetch('/api/products', {
+                    const res = await apiFetch('/api/admin/products', {
                         method: 'POST',
                         body: JSON.stringify(payload)
                     });
                     if (res.ok) {
                         e.target.reset();
-                        showToast('Producto agregado correctamente.');
+                        const activeInput = document.getElementById('prod-active');
+                        if (activeInput) activeInput.checked = true;
+                        showToast('Producto agregado correctamente en Supabase.');
                         await loadAllDashboardData();
                     } else {
                         const err = await res.json().catch(() => ({}));
-                        showToast(err.error || `Error ${res.status} al agregar.`);
+                        showToast(err.error || `Error ${res.status} al agregar.`, 4500);
                     }
                 }
             } catch (err) {
                 console.error('Error en productForm:', err);
                 showToast('Error de conexión al guardar el producto.');
+            }
+        });
+    }
+
+    if (materialForm) {
+        materialForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const payload = {
+                name: document.getElementById('mat-name').value.trim(),
+                category: document.getElementById('mat-category').value.trim(),
+                unit: document.getElementById('mat-unit').value,
+                stock: Number(document.getElementById('mat-stock').value),
+                min_stock: Number(document.getElementById('mat-min-stock').value)
+            };
+            try {
+                const res = await apiFetch('/api/admin/inventory/materials', {
+                    method: 'POST',
+                    body: JSON.stringify(payload)
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.success) {
+                    showToast(data.error || 'No se pudo registrar el material.', 4500);
+                    return;
+                }
+                materialForm.reset();
+                showToast(`Material "${data.material?.name || payload.name}" agregado.`);
+                await loadAllDashboardData();
+            } catch (_) {
+                showToast('Error de conexión al guardar el material.');
             }
         });
     }

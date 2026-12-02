@@ -621,7 +621,9 @@ async function ensureSupabaseDatabaseAndAdmin() {
         }
         await ensureQuotesTableReady();
         await ensureOrdersSchemaReady();
-        console.log('[Supabase PostgreSQL] Conexión verificada, tablas quotes/orders y cuenta Administrador aseguradas.');
+        await ensureProductsTable();
+        await ensureInventoryMaterialsTable();
+        console.log('[Supabase PostgreSQL] Conexión verificada, tablas quotes/orders/products/inventory_materials y cuenta Administrador aseguradas.');
     } catch (err) {
         console.error('[Supabase PostgreSQL] Aviso al verificar cuenta Administrador inicial:', err.message);
     }
@@ -2211,6 +2213,9 @@ app.post('/api/orders', async (req, res) => {
             payment: sanitizedPayment
         });
 
+        // RF-11: Descuento automático de stock en products (aislado para nunca bloquear el pedido)
+        await deductStockForOrderItems(processedItems);
+
         // RF-16: Notificación automática aislada (nunca bloquea el registro del pedido)
         let orderEmailResult = null;
         try {
@@ -2481,6 +2486,9 @@ app.post('/api/payments/create-preference', async (req, res) => {
             savedOrder = updatedOrder;
         }
 
+        // RF-11: Descuento automático de stock en products (aislado para nunca bloquear el checkout MP)
+        await deductStockForOrderItems(processedItems);
+
         // RF-16: Notificación automática aislada (nunca bloquea la creación de preferencia MP)
         try {
             await sendOrderNotificationEmail('order_created', savedOrder);
@@ -2687,30 +2695,53 @@ function initJsonFile(filePath, defaultData) {
     } catch (_) {}
 }
 
-const DEFAULT_PRODUCTS = [
-    { id: 'PRD-01', name: 'Camisa Manga Larga Oxford', category: 'Bordado en playeras', price: 890, description: 'Algodón Egipcio 100% con cuello estructurado.' },
-    { id: 'PRD-02', name: 'Camisa Manga Corta', category: 'Bordado en playeras', price: 790, description: 'Popelina fina respirable de corte contemporáneo.' },
-    { id: 'PRD-03', name: 'Playera Crewneck Heavyweight', category: 'Bordado en playeras', price: 520, description: 'Jersey peinado 280 GSM.' },
-    { id: 'PRD-04', name: 'Playera Tipo Polo Piqué', category: 'Bordado en playeras', price: 650, description: 'Tejido piqué doble panal.' },
-    { id: 'PRD-05', name: 'Hoodie Boxy 450 GSM', category: 'Bordado en playeras', price: 1150, description: 'Felpa francesa pesada.' },
-    { id: 'PRD-06', name: 'Gorra Estructurada 6 Paneles', category: 'Bordado en gorras', price: 450, description: 'Sarga de algodón cepillado.' },
-    { id: 'PRD-07', name: 'Gorro Beanie Fisherman', category: 'Bordado en gorras', price: 420, description: 'Tejido de punto acanalado.' },
-    { id: 'PRD-08', name: 'Taza Cerámica Personalizada 11oz', category: 'Tazas personalizadas', price: 180, description: 'Sublimación HD resistente al microondas.' },
-    { id: 'PRD-09', name: 'Vaso Térmico Acero 20oz', category: 'Vasos personalizados', price: 320, description: 'Grabado láser o impresión UV de alta durabilidad.' },
-    { id: 'PRD-10', name: 'Tarjetas de Presentación (100 pzas)', category: 'Tarjetas de presentación', price: 290, description: 'Papel couché 350g con laminado mate.' },
-    { id: 'PRD-11', name: 'Lona Publicitaria Front 13oz (m²)', category: 'Lonas publicitarias', price: 220, description: 'Impresión gran formato resistente a exterior.' },
-    { id: 'PRD-12', name: 'Plumas y Artículos Promocionales (50 pzas)', category: 'Artículos promocionales', price: 650, description: 'Serigrafía a 1 tinta para eventos o empresas.' },
-    { id: 'PRD-13', name: 'Pulsera Bordada (Prueba MP)', category: 'Artículos promocionales', price: 1, description: 'Pulsera textil tejida ajustable de $1 MXN para pruebas de Mercado Pago.' }
+const PRODUCT_CATEGORIES = [
+    'Impresión digital',
+    'Bordado en playeras',
+    'Bordado en gorras',
+    'Tazas personalizadas',
+    'Vasos personalizados',
+    'Tarjetas de presentación',
+    'Lonas publicitarias',
+    'Artículos promocionales'
 ];
 
-const DEFAULT_INVENTORY = [
-    { id: 'INV-01', item: 'Playeras Lisas (Surtido Tallas)', stock: 140, minStock: 30, unit: 'pzas' },
-    { id: 'INV-02', item: 'Gorras 6 Paneles Base', stock: 85, minStock: 20, unit: 'pzas' },
-    { id: 'INV-03', item: 'Tazas Blancas Sublimables 11oz', stock: 200, minStock: 50, unit: 'pzas' },
-    { id: 'INV-04', item: 'Vasos Térmicos 20oz', stock: 45, minStock: 15, unit: 'pzas' },
-    { id: 'INV-05', item: 'Conos de Hilo Bordado Rayón', stock: 60, minStock: 15, unit: 'conos' },
-    { id: 'INV-06', item: 'Rollo Lona Front 13oz', stock: 12, minStock: 3, unit: 'rollos' }
+const DEFAULT_PRODUCTS = [
+    { id: 'PRD-01', name: 'Camisa Manga Larga Oxford', category: 'Bordado en playeras', price: 890, description: 'Algodón Egipcio 100% con cuello estructurado.', image_url: null, stock: 45, min_stock: 10, is_active: true, model3d: 'long-shirt' },
+    { id: 'PRD-02', name: 'Camisa Manga Corta', category: 'Bordado en playeras', price: 790, description: 'Popelina fina respirable de corte contemporáneo.', image_url: null, stock: 40, min_stock: 10, is_active: true, model3d: 'short-shirt' },
+    { id: 'PRD-03', name: 'Playera Crewneck Heavyweight', category: 'Bordado en playeras', price: 520, description: 'Jersey peinado 280 GSM.', image_url: null, stock: 120, min_stock: 25, is_active: true, model3d: 'tshirt' },
+    { id: 'PRD-04', name: 'Playera Tipo Polo Piqué', category: 'Bordado en playeras', price: 650, description: 'Tejido piqué doble panal.', image_url: null, stock: 65, min_stock: 15, is_active: true, model3d: 'polo' },
+    { id: 'PRD-05', name: 'Hoodie Boxy 450 GSM', category: 'Bordado en playeras', price: 1150, description: 'Felpa francesa pesada.', image_url: null, stock: 30, min_stock: 8, is_active: true, model3d: 'hoodie' },
+    { id: 'PRD-06', name: 'Gorra Estructurada 6 Paneles', category: 'Bordado en gorras', price: 450, description: 'Sarga de algodón cepillado.', image_url: null, stock: 85, min_stock: 20, is_active: true, model3d: 'cap' },
+    { id: 'PRD-07', name: 'Gorro Beanie Fisherman', category: 'Bordado en gorras', price: 420, description: 'Tejido de punto acanalado.', image_url: null, stock: 50, min_stock: 12, is_active: true, model3d: 'beanie' },
+    { id: 'PRD-08', name: 'Taza Cerámica Personalizada 11oz', category: 'Tazas personalizadas', price: 180, description: 'Sublimación HD resistente al microondas.', image_url: null, stock: 160, min_stock: 30, is_active: true, model3d: 'none' },
+    { id: 'PRD-09', name: 'Vaso Térmico Acero 20oz', category: 'Vasos personalizados', price: 320, description: 'Grabado láser o impresión UV de alta durabilidad.', image_url: null, stock: 45, min_stock: 12, is_active: true, model3d: 'none' },
+    { id: 'PRD-10', name: 'Tarjetas de Presentación (100 pzas)', category: 'Tarjetas de presentación', price: 290, description: 'Papel couché 350g con laminado mate.', image_url: null, stock: 80, min_stock: 15, is_active: true, model3d: 'none' },
+    { id: 'PRD-11', name: 'Lona Publicitaria Front 13oz (m²)', category: 'Lonas publicitarias', price: 220, description: 'Impresión gran formato resistente a exterior.', image_url: null, stock: 55, min_stock: 10, is_active: true, model3d: 'none' },
+    { id: 'PRD-12', name: 'Plumas y Artículos Promocionales (50 pzas)', category: 'Artículos promocionales', price: 650, description: 'Serigrafía a 1 tinta para eventos o empresas.', image_url: null, stock: 40, min_stock: 10, is_active: true, model3d: 'none' },
+    { id: 'PRD-13', name: 'Pulsera Bordada (Prueba MP)', category: 'Artículos promocionales', price: 1, description: 'Pulsera textil tejida ajustable de $1 MXN para pruebas de Mercado Pago.', image_url: null, stock: 200, min_stock: 10, is_active: true, model3d: 'wristband' },
+    { id: 'PRD-14', name: 'Impresión DTF / Vinil Textil Full-Color (Pliego)', category: 'Impresión digital', price: 195, description: 'Transferencia digital HD de alta adherencia y tacto suave.', image_url: null, stock: 90, min_stock: 20, is_active: true, model3d: 'none' }
 ];
+
+const DEFAULT_INVENTORY_MATERIALS = [
+    { id: 'MAT-01', name: 'Conos de Hilo Bordado Rayón (Surtido)', category: 'Bordado', unit: 'conos', stock: 60, min_stock: 15 },
+    { id: 'MAT-02', name: 'Tinta DTF / Sublimación CMYK + Blanco', category: 'Impresión digital', unit: 'litros', stock: 12, min_stock: 4 },
+    { id: 'MAT-03', name: 'Vinil Textil Termoadhesivo PU', category: 'Impresión digital', unit: 'metros', stock: 45, min_stock: 15 },
+    { id: 'MAT-04', name: 'Papel Transfer / Film DTF A3', category: 'Impresión digital', unit: 'pzas', stock: 180, min_stock: 40 },
+    { id: 'MAT-05', name: 'Rollo Lona Frontlit 13 oz', category: 'Lonas publicitarias', unit: 'rollos', stock: 10, min_stock: 3 },
+    { id: 'MAT-06', name: 'Entretela / Backing para Bordado', category: 'Bordado', unit: 'metros', stock: 35, min_stock: 10 }
+];
+
+const DEFAULT_INVENTORY = DEFAULT_INVENTORY_MATERIALS.map(m => ({
+    id: m.id,
+    item: m.name,
+    name: m.name,
+    category: m.category,
+    stock: m.stock,
+    minStock: m.min_stock,
+    min_stock: m.min_stock,
+    unit: m.unit
+}));
 
 initJsonFile(PRODUCTS_FILE, DEFAULT_PRODUCTS);
 initJsonFile(INVENTORY_FILE, DEFAULT_INVENTORY);
@@ -3030,175 +3061,906 @@ app.patch('/api/orders/:id/status', requireRole(STAFF_ROLES), async (req, res) =
     }
 });
 
-// CRUD de Productos y Servicios (Lectura pública para tienda; escritura protegida para Administrador)
 // ============================================================================
-// PRODUCTOS (Supabase PostgreSQL con respaldo local JSON)
+// RF-01: GESTIÓN DE PRODUCTOS Y SERVICIOS (CRUD EN SUPABASE POSTGRESQL)
+// RF-11: ADMINISTRACIÓN DE INVENTARIO (PRODUCTOS + MATERIALES + STOCK AUTO)
 // ============================================================================
-let productsTableReady = false;
+let productsTableReadyPromise = null;
+let materialsTableReadyPromise = null;
 
-async function ensureProductsTable() {
-    if (!dbPool || productsTableReady) return;
-    await dbPool.query(`
-        CREATE TABLE IF NOT EXISTS public.products (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            category TEXT NOT NULL,
-            price NUMERIC NOT NULL,
-            description TEXT DEFAULT '',
-            model3d TEXT DEFAULT 'none',
-            created_at TIMESTAMPTZ DEFAULT NOW()
-        );
-    `);
-
-    const { rows } = await dbPool.query('SELECT COUNT(*)::int AS total FROM public.products');
-    if (rows[0].total === 0 && Array.isArray(DEFAULT_PRODUCTS)) {
-        for (const p of DEFAULT_PRODUCTS) {
-            await dbPool.query(
-                `INSERT INTO public.products (id, name, category, price, description, model3d)
-                 VALUES ($1, $2, $3, $4, $5, $6)
-                 ON CONFLICT (id) DO NOTHING`,
-                [p.id, p.name, p.category, Number(p.price), p.description || '', p.model3d || 'none']
-            );
-        }
-    }
-    productsTableReady = true;
+function mapProductRow(row) {
+    if (!row) return null;
+    const stock = Number.isFinite(Number(row.stock)) ? Number(row.stock) : 0;
+    const minStock = Number.isFinite(Number(row.min_stock ?? row.minStock)) ? Number(row.min_stock ?? row.minStock) : 5;
+    const isActive = row.is_active !== undefined ? Boolean(row.is_active) : true;
+    return {
+        id: String(row.id),
+        name: String(row.name || '').trim(),
+        description: String(row.description || '').trim(),
+        category: String(row.category || 'Artículos promocionales').trim(),
+        price: Number(row.price) || 0,
+        image_url: row.image_url || row.imageUrl || null,
+        stock,
+        min_stock: minStock,
+        minStock,
+        is_active: isActive,
+        model3d: row.model3d || 'none',
+        created_at: row.created_at ? new Date(row.created_at).toISOString() : null,
+        updated_at: row.updated_at ? new Date(row.updated_at).toISOString() : null
+    };
 }
 
+function mapMaterialRow(row) {
+    if (!row) return null;
+    const stock = Number.isFinite(Number(row.stock)) ? Number(row.stock) : 0;
+    const minStock = Number.isFinite(Number(row.min_stock ?? row.minStock)) ? Number(row.min_stock ?? row.minStock) : 5;
+    const name = String(row.name || row.item || '').trim();
+    return {
+        id: String(row.id),
+        name,
+        item: name,
+        category: String(row.category || 'Insumos de taller').trim(),
+        unit: String(row.unit || 'pzas').trim(),
+        stock,
+        min_stock: minStock,
+        minStock,
+        updated_at: row.updated_at ? new Date(row.updated_at).toISOString() : null
+    };
+}
+
+async function ensureProductsTable() {
+    if (!IS_SUPABASE_CONFIGURED || !dbPool) return;
+    if (!productsTableReadyPromise) {
+        productsTableReadyPromise = (async () => {
+            await dbPool.query(`
+                CREATE TABLE IF NOT EXISTS public.products (
+                    id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+                    name TEXT NOT NULL,
+                    description TEXT DEFAULT '',
+                    category TEXT NOT NULL,
+                    price NUMERIC(10, 2) NOT NULL DEFAULT 0,
+                    image_url TEXT NULL,
+                    stock INTEGER NOT NULL DEFAULT 0,
+                    min_stock INTEGER NOT NULL DEFAULT 5,
+                    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                    model3d TEXT NOT NULL DEFAULT 'none',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+            `);
+            const alterStmts = [
+                "ALTER TABLE public.products ADD COLUMN IF NOT EXISTS description TEXT DEFAULT '';",
+                'ALTER TABLE public.products ADD COLUMN IF NOT EXISTS image_url TEXT;',
+                'ALTER TABLE public.products ADD COLUMN IF NOT EXISTS stock INTEGER NOT NULL DEFAULT 0;',
+                'ALTER TABLE public.products ADD COLUMN IF NOT EXISTS min_stock INTEGER NOT NULL DEFAULT 5;',
+                'ALTER TABLE public.products ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;',
+                "ALTER TABLE public.products ADD COLUMN IF NOT EXISTS model3d TEXT NOT NULL DEFAULT 'none';",
+                'ALTER TABLE public.products ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();',
+                'ALTER TABLE public.products ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();'
+            ];
+            for (const sql of alterStmts) {
+                try {
+                    await dbPool.query(sql);
+                } catch (e) {
+                    console.warn('[Supabase Products DDL Notice]:', e.message);
+                }
+            }
+
+            const { rows } = await dbPool.query('SELECT COUNT(*)::int AS total FROM public.products');
+            if (rows[0].total === 0) {
+                for (const p of DEFAULT_PRODUCTS) {
+                    await dbPool.query(
+                        `INSERT INTO public.products (
+                            id, name, description, category, price, image_url, stock, min_stock, is_active, model3d
+                         ) VALUES (
+                            $1::text, $2::text, $3::text, $4::text, $5::numeric, $6::text, $7::int, $8::int, $9::boolean, $10::text
+                         ) ON CONFLICT (id) DO NOTHING`,
+                        [
+                            p.id,
+                            p.name,
+                            p.description || '',
+                            p.category,
+                            Number(p.price) || 0,
+                            p.image_url || null,
+                            Number(p.stock) || 25,
+                            Number(p.min_stock) || 5,
+                            p.is_active !== false,
+                            p.model3d || 'none'
+                        ]
+                    );
+                }
+            } else {
+                // Asegurar que productos semilla antiguos sin stock inicializado reciban stock base si están en 0 y sin updated_at distinto
+                for (const p of DEFAULT_PRODUCTS) {
+                    await dbPool.query(
+                        `UPDATE public.products
+                         SET model3d = CASE WHEN model3d IS NULL OR model3d = 'none' THEN $2::text ELSE model3d END,
+                             stock = CASE WHEN stock = 0 AND updated_at = created_at THEN $3::int ELSE stock END,
+                             min_stock = CASE WHEN min_stock IS NULL THEN $4::int ELSE min_stock END
+                         WHERE id::text = $1::text`,
+                        [p.id, p.model3d || 'none', Number(p.stock) || 25, Number(p.min_stock) || 5]
+                    ).catch(() => {});
+                }
+            }
+        })().catch((err) => {
+            productsTableReadyPromise = null;
+            console.error('[Supabase ensureProductsTable Error]:', err.message);
+            throw err;
+        });
+    }
+    return productsTableReadyPromise;
+}
+
+async function ensureInventoryMaterialsTable() {
+    if (!IS_SUPABASE_CONFIGURED || !dbPool) return;
+    if (!materialsTableReadyPromise) {
+        materialsTableReadyPromise = (async () => {
+            await dbPool.query(`
+                CREATE TABLE IF NOT EXISTS public.inventory_materials (
+                    id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+                    name TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'Insumos de taller',
+                    unit TEXT NOT NULL DEFAULT 'pzas',
+                    stock INTEGER NOT NULL DEFAULT 0,
+                    min_stock INTEGER NOT NULL DEFAULT 5,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+            `);
+            const alterStmts = [
+                "ALTER TABLE public.inventory_materials ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT 'Insumos de taller';",
+                "ALTER TABLE public.inventory_materials ADD COLUMN IF NOT EXISTS unit TEXT NOT NULL DEFAULT 'pzas';",
+                'ALTER TABLE public.inventory_materials ADD COLUMN IF NOT EXISTS stock INTEGER NOT NULL DEFAULT 0;',
+                'ALTER TABLE public.inventory_materials ADD COLUMN IF NOT EXISTS min_stock INTEGER NOT NULL DEFAULT 5;',
+                'ALTER TABLE public.inventory_materials ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();'
+            ];
+            for (const sql of alterStmts) {
+                try {
+                    await dbPool.query(sql);
+                } catch (e) {
+                    console.warn('[Supabase Materials DDL Notice]:', e.message);
+                }
+            }
+
+            const { rows } = await dbPool.query('SELECT COUNT(*)::int AS total FROM public.inventory_materials');
+            if (rows[0].total === 0) {
+                for (const m of DEFAULT_INVENTORY_MATERIALS) {
+                    await dbPool.query(
+                        `INSERT INTO public.inventory_materials (id, name, category, unit, stock, min_stock)
+                         VALUES ($1::text, $2::text, $3::text, $4::text, $5::int, $6::int)
+                         ON CONFLICT (id) DO NOTHING`,
+                        [m.id, m.name, m.category, m.unit, Number(m.stock) || 0, Number(m.min_stock) || 5]
+                    );
+                }
+            }
+        })().catch((err) => {
+            materialsTableReadyPromise = null;
+            console.error('[Supabase ensureInventoryMaterialsTable Error]:', err.message);
+            throw err;
+        });
+    }
+    return materialsTableReadyPromise;
+}
+
+async function resolveProductImageUrl({ image_url, imageUrl, imageDataUrl, productId }) {
+    const rawUrl = String(image_url ?? imageUrl ?? '').trim();
+    const rawData = String(imageDataUrl || '').trim();
+    if (!rawData) {
+        return rawUrl || null;
+    }
+    const stored = await validateAndStoreQuoteLogo({
+        logoDataUrl: rawData,
+        logoUrl: rawUrl || null,
+        logoName: `${productId || 'product'}.png`,
+        quoteId: productId || 'product'
+    });
+    if (!stored.ok) {
+        throw new Error(stored.error || 'Imagen de producto inválida.');
+    }
+    return stored.logoUrl;
+}
+
+// RF-11: Descuento automático de stock en products al crear/confirmar pedidos (nunca bloquea el pedido)
+async function deductStockForOrderItems(items = []) {
+    if (!Array.isArray(items) || items.length === 0) return;
+    try {
+        if (IS_SUPABASE_CONFIGURED && dbPool) {
+            await ensureProductsTable();
+            for (const item of items) {
+                const qty = Math.max(1, parseInt(item.quantity, 10) || 1);
+                const explicitProductId = String(item.product_id || item.productId || '').trim();
+                const garmentType = String(item.garmentType || '').trim();
+                const garmentName = String(item.garmentName || '').trim();
+
+                try {
+                    if (explicitProductId) {
+                        const r = await dbPool.query(
+                            `UPDATE public.products
+                             SET stock = GREATEST(stock - $1::int, 0), updated_at = NOW()
+                             WHERE id::text = $2::text`,
+                            [qty, explicitProductId]
+                        );
+                        if (r.rowCount > 0) continue;
+                    }
+                    if (garmentType && garmentType !== 'custom' && garmentType !== 'none') {
+                        const r = await dbPool.query(
+                            `UPDATE public.products
+                             SET stock = GREATEST(stock - $1::int, 0), updated_at = NOW()
+                             WHERE LOWER(model3d::text) = LOWER($2::text)`,
+                            [qty, garmentType]
+                        );
+                        if (r.rowCount > 0) continue;
+                    }
+                    if (garmentName) {
+                        await dbPool.query(
+                            `UPDATE public.products
+                             SET stock = GREATEST(stock - $1::int, 0), updated_at = NOW()
+                             WHERE LOWER(name::text) = LOWER($2::text)`,
+                            [qty, garmentName]
+                        );
+                    }
+                } catch (itemErr) {
+                    console.warn('[RF-11 Stock Deduction Item Warning]:', itemErr.message);
+                }
+            }
+            return;
+        }
+
+        if (!IS_SERVERLESS) {
+            const products = readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS).map(mapProductRow);
+            let changed = false;
+            for (const item of items) {
+                const qty = Math.max(1, parseInt(item.quantity, 10) || 1);
+                const target = products.find(p =>
+                    (item.product_id && p.id === String(item.product_id)) ||
+                    (item.garmentType && p.model3d === item.garmentType) ||
+                    (item.garmentName && p.name.toLowerCase() === String(item.garmentName).toLowerCase())
+                );
+                if (target) {
+                    target.stock = Math.max(0, Number(target.stock || 0) - qty);
+                    target.updated_at = new Date().toISOString();
+                    changed = true;
+                }
+            }
+            if (changed) writeJsonArray(PRODUCTS_FILE, products);
+        }
+    } catch (err) {
+        console.warn('[RF-11 Stock Deduction Warning]:', err.message);
+    }
+}
+
+/**
+ * RF-01A. CATÁLOGO PÚBLICO DE PRODUCTOS ACTIVOS (GET /api/products?category=...)
+ */
 app.get('/api/products', async (req, res) => {
-    if (dbPool) {
+    const categoryFilter = String(req.query?.category || '').trim();
+
+    if (IS_SUPABASE_CONFIGURED && dbPool) {
+        try {
+            await ensureProductsTable();
+            const querySql = categoryFilter
+                ? `SELECT * FROM public.products
+                   WHERE is_active = TRUE AND LOWER(category::text) = LOWER($1::text)
+                   ORDER BY created_at ASC, id ASC`
+                : `SELECT * FROM public.products
+                   WHERE is_active = TRUE
+                   ORDER BY created_at ASC, id ASC`;
+            const params = categoryFilter ? [categoryFilter] : [];
+            const { rows } = await dbPool.query(querySql, params);
+            return res.status(200).json(rows.map(mapProductRow));
+        } catch (err) {
+            console.error('[GET /api/products Supabase Error]:', err.message);
+            return res.status(500).json({ error: err.message || 'Error consultando productos en Supabase.' });
+        }
+    }
+
+    let products = readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS).map(mapProductRow).filter(p => p.is_active);
+    if (categoryFilter) {
+        products = products.filter(p => p.category.toLowerCase() === categoryFilter.toLowerCase());
+    }
+    return res.status(200).json(products);
+});
+
+/**
+ * RF-01B. LISTADO COMPLETO DE PRODUCTOS PARA PANEL (GET /api/admin/products)
+ * Protegido: Administrador, Ventas, Producción (incluye activos e inactivos)
+ */
+app.get('/api/admin/products', requireRole(['Administrador', 'Ventas', 'Producción']), async (req, res) => {
+    if (IS_SUPABASE_CONFIGURED && dbPool) {
         try {
             await ensureProductsTable();
             const { rows } = await dbPool.query(
-                'SELECT id, name, category, price, description, model3d FROM public.products ORDER BY created_at ASC, id ASC'
+                'SELECT * FROM public.products ORDER BY created_at ASC, id ASC'
             );
-            return res.json(rows.map((r) => ({ ...r, price: Number(r.price) })));
+            return res.status(200).json({
+                success: true,
+                categories: PRODUCT_CATEGORIES,
+                products: rows.map(mapProductRow)
+            });
         } catch (err) {
-            console.error('[GET /api/products Supabase Error]:', err.message);
+            console.error('[GET /api/admin/products Supabase Error]:', err.message);
+            return res.status(500).json({ success: false, error: err.message });
         }
     }
-    res.json(readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS));
+
+    const products = readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS).map(mapProductRow);
+    return res.status(200).json({ success: true, categories: PRODUCT_CATEGORIES, products });
 });
 
-app.post('/api/products', requireAdmin, async (req, res) => {
-    const { name, category, price, description, model3d } = req.body;
-    if (!name || !category || !price) {
-        return res.status(400).json({ error: 'Faltan campos obligatorios' });
-    }
+/**
+ * RF-01C. CREAR PRODUCTO (POST /api/admin/products y alias POST /api/products)
+ * Protegido: Exclusivo Administrador
+ */
+const createProductHandler = async (req, res) => {
+    try {
+        const {
+            name,
+            description,
+            category,
+            price,
+            image_url,
+            imageUrl,
+            imageDataUrl,
+            stock,
+            min_stock,
+            minStock,
+            is_active,
+            model3d
+        } = req.body || {};
 
-    const newProduct = {
-        id: `PRD-${String(Date.now()).slice(-4)}`,
-        name: String(name).trim(),
-        category: String(category).trim(),
-        price: Number(price),
-        description: String(description || '').trim(),
-        model3d: model3d || 'none'
-    };
-
-    if (dbPool) {
-        try {
-            await ensureProductsTable();
-            await dbPool.query(
-                `INSERT INTO public.products (id, name, category, price, description, model3d)
-                 VALUES ($1, $2, $3, $4, $5, $6)`,
-                [newProduct.id, newProduct.name, newProduct.category, newProduct.price, newProduct.description, newProduct.model3d]
-            );
-            return res.status(201).json(newProduct);
-        } catch (err) {
-            console.error('[POST /api/products Supabase Error]:', err.message);
-            return res.status(500).json({ error: 'Error al guardar el producto en Supabase' });
+        if (!name || !category || price === undefined || price === null || price === '') {
+            return res.status(400).json({ success: false, error: 'Nombre, categoría y precio son obligatorios.' });
         }
-    }
 
-    const products = readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS);
-    products.push(newProduct);
-    writeJsonArray(PRODUCTS_FILE, products);
-    res.status(201).json(newProduct);
-});
-
-const updateProductHandler = async (req, res) => {
-    const { id } = req.params;
-    const { name, category, price, description, model3d } = req.body;
-    if (!name || !category || !price) {
-        return res.status(400).json({ error: 'Faltan campos obligatorios' });
-    }
-
-    const updatedProduct = {
-        id,
-        name: String(name).trim(),
-        category: String(category).trim(),
-        price: Number(price),
-        description: String(description || '').trim(),
-        model3d: model3d || 'none'
-    };
-
-    if (dbPool) {
-        try {
-            await ensureProductsTable();
-            const result = await dbPool.query(
-                `UPDATE public.products
-                 SET name = $1, category = $2, price = $3, description = $4, model3d = $5
-                 WHERE id = $6`,
-                [updatedProduct.name, updatedProduct.category, updatedProduct.price, updatedProduct.description, updatedProduct.model3d, id]
-            );
-            if (result.rowCount === 0) {
-                return res.status(404).json({ error: 'Producto no encontrado' });
-            }
-            return res.json(updatedProduct);
-        } catch (err) {
-            console.error('[UPDATE /api/products Supabase Error]:', err.message);
-            return res.status(500).json({ error: 'Error al actualizar el producto en Supabase' });
+        const numericPrice = Number(price);
+        if (Number.isNaN(numericPrice) || numericPrice < 0) {
+            return res.status(400).json({ success: false, error: 'El precio debe ser un número mayor o igual a 0.' });
         }
-    }
 
-    const products = readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS);
-    const idx = products.findIndex((p) => p.id === id);
-    if (idx === -1) return res.status(404).json({ error: 'Producto no encontrado' });
-    products[idx] = updatedProduct;
-    writeJsonArray(PRODUCTS_FILE, products);
-    res.json(updatedProduct);
+        const productId = `PRD-${Date.now().toString().slice(-6)}`;
+        const resolvedImageUrl = await resolveProductImageUrl({ image_url, imageUrl, imageDataUrl, productId });
+        const numericStock = Math.max(0, parseInt(stock ?? 0, 10) || 0);
+        const numericMinStock = Math.max(0, parseInt(min_stock ?? minStock ?? 5, 10) || 5);
+        const activeFlag = is_active === undefined ? true : Boolean(is_active);
+
+        const newProduct = mapProductRow({
+            id: productId,
+            name: String(name).trim(),
+            description: String(description || '').trim(),
+            category: String(category).trim(),
+            price: numericPrice,
+            image_url: resolvedImageUrl,
+            stock: numericStock,
+            min_stock: numericMinStock,
+            is_active: activeFlag,
+            model3d: String(model3d || 'none').trim() || 'none',
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString()
+        });
+
+        if (IS_SUPABASE_CONFIGURED && dbPool) {
+            await ensureProductsTable();
+            const { rows } = await dbPool.query(
+                `INSERT INTO public.products (
+                    id, name, description, category, price, image_url, stock, min_stock, is_active, model3d
+                 ) VALUES (
+                    $1::text, $2::text, $3::text, $4::text, $5::numeric, $6::text, $7::int, $8::int, $9::boolean, $10::text
+                 ) RETURNING *`,
+                [
+                    newProduct.id,
+                    newProduct.name,
+                    newProduct.description,
+                    newProduct.category,
+                    newProduct.price,
+                    newProduct.image_url,
+                    newProduct.stock,
+                    newProduct.min_stock,
+                    newProduct.is_active,
+                    newProduct.model3d
+                ]
+            );
+            const saved = mapProductRow(rows[0]);
+            return res.status(201).json({ success: true, product: saved, ...saved });
+        }
+
+        const products = readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS).map(mapProductRow);
+        products.push(newProduct);
+        writeJsonArray(PRODUCTS_FILE, products);
+        return res.status(201).json({ success: true, product: newProduct, ...newProduct });
+    } catch (err) {
+        console.error('[POST /api/admin/products Error]:', err);
+        return res.status(500).json({ success: false, error: err.message || 'Error al guardar el producto en Supabase.' });
+    }
 };
 
-app.put('/api/products/:id', requireAdmin, updateProductHandler);
-app.patch('/api/products/:id', requireAdmin, updateProductHandler);
-app.post('/api/products/:id/update', requireAdmin, updateProductHandler);
+app.post('/api/admin/products', requireRole(['Administrador']), createProductHandler);
+app.post('/api/products', requireRole(['Administrador']), createProductHandler);
 
-app.delete('/api/products/:id', requireAdmin, async (req, res) => {
-    const { id } = req.params;
+/**
+ * RF-01D. ACTUALIZAR PRODUCTO (PUT /api/admin/products/:id y alias legacy)
+ * Protegido: Exclusivo Administrador
+ */
+const updateProductHandler = async (req, res) => {
+    try {
+        const id = String(req.params.id || '').trim();
+        const body = req.body || {};
 
-    if (dbPool) {
+        if (IS_SUPABASE_CONFIGURED && dbPool) {
+            await ensureProductsTable();
+            const existingRes = await dbPool.query(
+                'SELECT * FROM public.products WHERE id::text = $1::text LIMIT 1',
+                [id]
+            );
+            if (existingRes.rows.length === 0) {
+                return res.status(404).json({ success: false, error: 'Producto no encontrado.' });
+            }
+            const cur = mapProductRow(existingRes.rows[0]);
+
+            const nextName = body.name !== undefined ? String(body.name).trim() : cur.name;
+            const nextDesc = body.description !== undefined ? String(body.description).trim() : cur.description;
+            const nextCat = body.category !== undefined ? String(body.category).trim() : cur.category;
+            const nextPrice = body.price !== undefined ? Number(body.price) : cur.price;
+            const nextStock = body.stock !== undefined ? Math.max(0, parseInt(body.stock, 10) || 0) : cur.stock;
+            const nextMinStock = (body.min_stock !== undefined || body.minStock !== undefined)
+                ? Math.max(0, parseInt(body.min_stock ?? body.minStock, 10) || 0)
+                : cur.min_stock;
+            const nextActive = body.is_active !== undefined ? Boolean(body.is_active) : cur.is_active;
+            const nextModel3d = body.model3d !== undefined ? String(body.model3d || 'none').trim() : cur.model3d;
+            const nextImageUrl = (body.image_url !== undefined || body.imageUrl !== undefined || body.imageDataUrl !== undefined)
+                ? await resolveProductImageUrl({
+                      image_url: body.image_url,
+                      imageUrl: body.imageUrl,
+                      imageDataUrl: body.imageDataUrl,
+                      productId: id
+                  })
+                : cur.image_url;
+
+            if (!nextName || !nextCat || Number.isNaN(nextPrice) || nextPrice < 0) {
+                return res.status(400).json({ success: false, error: 'Nombre, categoría y precio válido son obligatorios.' });
+            }
+
+            const { rows } = await dbPool.query(
+                `UPDATE public.products
+                 SET name = $1::text,
+                     description = $2::text,
+                     category = $3::text,
+                     price = $4::numeric,
+                     image_url = $5::text,
+                     stock = $6::int,
+                     min_stock = $7::int,
+                     is_active = $8::boolean,
+                     model3d = $9::text,
+                     updated_at = NOW()
+                 WHERE id::text = $10::text
+                 RETURNING *`,
+                [nextName, nextDesc, nextCat, nextPrice, nextImageUrl, nextStock, nextMinStock, nextActive, nextModel3d, id]
+            );
+            const saved = mapProductRow(rows[0]);
+            return res.status(200).json({ success: true, product: saved, ...saved });
+        }
+
+        const products = readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS).map(mapProductRow);
+        const idx = products.findIndex((p) => p.id === id);
+        if (idx === -1) return res.status(404).json({ success: false, error: 'Producto no encontrado.' });
+
+        const cur = products[idx];
+        const updated = mapProductRow({
+            ...cur,
+            ...body,
+            id,
+            price: body.price !== undefined ? Number(body.price) : cur.price,
+            stock: body.stock !== undefined ? Math.max(0, parseInt(body.stock, 10) || 0) : cur.stock,
+            min_stock: (body.min_stock ?? body.minStock) !== undefined ? Math.max(0, parseInt(body.min_stock ?? body.minStock, 10) || 0) : cur.min_stock,
+            updated_at: new Date().toISOString()
+        });
+        products[idx] = updated;
+        writeJsonArray(PRODUCTS_FILE, products);
+        return res.status(200).json({ success: true, product: updated, ...updated });
+    } catch (err) {
+        console.error('[PUT /api/admin/products/:id Error]:', err);
+        return res.status(500).json({ success: false, error: err.message || 'Error al actualizar el producto en Supabase.' });
+    }
+};
+
+app.put('/api/admin/products/:id', requireRole(['Administrador']), updateProductHandler);
+app.patch('/api/admin/products/:id', requireRole(['Administrador']), updateProductHandler);
+app.put('/api/products/:id', requireRole(['Administrador']), updateProductHandler);
+app.patch('/api/products/:id', requireRole(['Administrador']), updateProductHandler);
+app.post('/api/products/:id/update', requireRole(['Administrador']), updateProductHandler);
+
+/**
+ * RF-01E. ELIMINAR O DESACTIVAR PRODUCTO (DELETE /api/admin/products/:id y alias DELETE /api/products/:id)
+ * Protegido: Exclusivo Administrador. Si el producto aparece referenciado en pedidos, se desactiva (is_active = false).
+ */
+const deleteProductHandler = async (req, res) => {
+    const id = String(req.params.id || '').trim();
+
+    if (IS_SUPABASE_CONFIGURED && dbPool) {
         try {
             await ensureProductsTable();
-            const result = await dbPool.query('DELETE FROM public.products WHERE id = $1', [id]);
-            if (result.rowCount === 0) {
-                return res.status(404).json({ error: 'Producto no encontrado' });
+            const prodRes = await dbPool.query(
+                'SELECT * FROM public.products WHERE id::text = $1::text LIMIT 1',
+                [id]
+            );
+            if (prodRes.rows.length === 0) {
+                return res.status(404).json({ success: false, error: 'Producto no encontrado.' });
             }
-            return res.json({ ok: true, deletedId: id });
+            const prod = mapProductRow(prodRes.rows[0]);
+
+            // Verificar si el producto está referenciado en pedidos históricos
+            let isReferencedInOrders = false;
+            try {
+                const refRes = await dbPool.query(
+                    `SELECT 1 FROM public.orders
+                     WHERE items::text ILIKE $1::text OR items::text ILIKE $2::text
+                     LIMIT 1`,
+                    [`%${prod.id}%`, `%${prod.name}%`]
+                );
+                isReferencedInOrders = refRes.rows.length > 0;
+            } catch (_) {}
+
+            if (isReferencedInOrders) {
+                const { rows } = await dbPool.query(
+                    `UPDATE public.products
+                     SET is_active = FALSE, updated_at = NOW()
+                     WHERE id::text = $1::text
+                     RETURNING *`,
+                    [id]
+                );
+                return res.status(200).json({
+                    success: true,
+                    ok: true,
+                    deactivated: true,
+                    product: mapProductRow(rows[0]),
+                    message: `El producto "${prod.name}" tiene pedidos históricos y se desactivó (is_active = false) para preservar el historial.`
+                });
+            }
+
+            await dbPool.query('DELETE FROM public.products WHERE id::text = $1::text', [id]);
+            return res.status(200).json({
+                success: true,
+                ok: true,
+                deleted: true,
+                deletedId: id,
+                message: `Producto "${prod.name}" eliminado permanentemente.`
+            });
         } catch (err) {
-            console.error('[DELETE /api/products Supabase Error]:', err.message);
-            return res.status(500).json({ error: 'Error al eliminar el producto en Supabase' });
+            console.error('[DELETE /api/admin/products/:id Error]:', err);
+            return res.status(500).json({ success: false, error: err.message || 'Error al eliminar el producto en Supabase.' });
         }
     }
 
-    const products = readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS);
+    const products = readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS).map(mapProductRow);
     const filtered = products.filter((p) => p.id !== id);
     if (filtered.length === products.length) {
-        return res.status(404).json({ error: 'Producto no encontrado' });
+        return res.status(404).json({ success: false, error: 'Producto no encontrado.' });
     }
     writeJsonArray(PRODUCTS_FILE, filtered);
-    res.json({ ok: true, deletedId: id });
+    return res.status(200).json({ success: true, ok: true, deleted: true, deletedId: id });
+};
+
+app.delete('/api/admin/products/:id', requireRole(['Administrador']), deleteProductHandler);
+app.delete('/api/products/:id', requireRole(['Administrador']), deleteProductHandler);
+
+/**
+ * RF-11A. CONSULTA COMPLETA DE INVENTARIO + ALERTAS DE STOCK BAJO (GET /api/admin/inventory)
+ * Protegido: Administrador, Producción, Ventas
+ */
+app.get('/api/admin/inventory', requireRole(['Administrador', 'Producción', 'Ventas']), async (req, res) => {
+    try {
+        let products = [];
+        let materials = [];
+
+        if (IS_SUPABASE_CONFIGURED && dbPool) {
+            await Promise.all([ensureProductsTable(), ensureInventoryMaterialsTable()]);
+            const [prodRes, matRes] = await Promise.all([
+                dbPool.query('SELECT * FROM public.products ORDER BY created_at ASC, id ASC'),
+                dbPool.query('SELECT * FROM public.inventory_materials ORDER BY created_at ASC, id ASC')
+            ]);
+            products = prodRes.rows.map(mapProductRow);
+            materials = matRes.rows.map(mapMaterialRow);
+        } else {
+            products = readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS).map(mapProductRow);
+            materials = readJsonArray(INVENTORY_FILE, DEFAULT_INVENTORY_MATERIALS).map(mapMaterialRow);
+        }
+
+        const lowStockAlerts = [
+            ...products
+                .filter(p => p.is_active && Number(p.stock) <= Number(p.min_stock))
+                .map(p => ({
+                    type: 'product',
+                    id: p.id,
+                    name: p.name,
+                    category: p.category,
+                    stock: p.stock,
+                    min_stock: p.min_stock,
+                    unit: 'pzas'
+                })),
+            ...materials
+                .filter(m => Number(m.stock) <= Number(m.min_stock))
+                .map(m => ({
+                    type: 'material',
+                    id: m.id,
+                    name: m.name,
+                    category: m.category,
+                    stock: m.stock,
+                    min_stock: m.min_stock,
+                    unit: m.unit
+                }))
+        ];
+
+        return res.status(200).json({
+            success: true,
+            products,
+            materials,
+            lowStockAlerts
+        });
+    } catch (err) {
+        console.error('[GET /api/admin/inventory Error]:', err);
+        return res.status(500).json({ success: false, error: err.message || 'No se pudo consultar el inventario.' });
+    }
 });
 
-// Inventario (Protegido para Administrador y Producción)
-app.get('/api/inventory', requireRole(['Administrador', 'Producción']), (req, res) => res.json(readJsonArray(INVENTORY_FILE, DEFAULT_INVENTORY)));
+function parseStockAdjustmentPayload(body = {}) {
+    if (body.delta !== undefined && body.delta !== null && body.delta !== '') {
+        const delta = parseInt(body.delta, 10);
+        if (Number.isNaN(delta)) return { ok: false, error: 'El ajuste delta debe ser un número entero.' };
+        return { ok: true, mode: 'delta', value: delta };
+    }
+    const mode = String(body.mode || body.action || '').trim().toLowerCase();
+    if (mode === 'add' || mode === 'increment') {
+        const amt = Math.abs(parseInt(body.amount ?? body.quantity ?? 1, 10) || 1);
+        return { ok: true, mode: 'delta', value: amt };
+    }
+    if (mode === 'subtract' || mode === 'decrement') {
+        const amt = Math.abs(parseInt(body.amount ?? body.quantity ?? 1, 10) || 1);
+        return { ok: true, mode: 'delta', value: -amt };
+    }
+    if (body.stock !== undefined && body.stock !== null && body.stock !== '') {
+        const stockVal = parseInt(body.stock, 10);
+        if (Number.isNaN(stockVal) || stockVal < 0) {
+            return { ok: false, error: 'El stock debe ser un número entero mayor o igual a 0.' };
+        }
+        return { ok: true, mode: 'set', value: stockVal };
+    }
+    return { ok: false, error: 'Proporciona "stock" (fijar valor) o "delta" (sumar/restar).' };
+}
 
-app.patch('/api/inventory/:id', requireRole(['Administrador', 'Producción']), (req, res) => {
-    const inv = readJsonArray(INVENTORY_FILE, DEFAULT_INVENTORY);
-    const idx = inv.findIndex(i => i.id === req.params.id);
-    if (idx === -1) return res.status(404).json({ error: 'Insumo no encontrado' });
-    inv[idx].stock = Number(req.body.stock);
-    writeJsonArray(INVENTORY_FILE, inv);
-    res.json(inv[idx]);
+/**
+ * RF-11B. AJUSTAR STOCK DE PRODUCTO (PATCH /api/admin/inventory/products/:id/stock)
+ * Protegido: Administrador, Producción
+ */
+app.patch('/api/admin/inventory/products/:id/stock', requireRole(['Administrador', 'Producción']), async (req, res) => {
+    try {
+        const id = String(req.params.id || '').trim();
+        const adj = parseStockAdjustmentPayload(req.body);
+        if (!adj.ok) {
+            return res.status(400).json({ success: false, error: adj.error });
+        }
+        const hasMinStock = req.body?.min_stock !== undefined || req.body?.minStock !== undefined;
+        const parsedMinStock = hasMinStock ? Math.max(0, parseInt(req.body.min_stock ?? req.body.minStock, 10) || 0) : null;
+
+        if (IS_SUPABASE_CONFIGURED && dbPool) {
+            await ensureProductsTable();
+            let rows;
+            if (adj.mode === 'delta') {
+                const sql = hasMinStock
+                    ? `UPDATE public.products
+                       SET stock = GREATEST(stock + $1::int, 0), min_stock = $2::int, updated_at = NOW()
+                       WHERE id::text = $3::text
+                       RETURNING *`
+                    : `UPDATE public.products
+                       SET stock = GREATEST(stock + $1::int, 0), updated_at = NOW()
+                       WHERE id::text = $2::text
+                       RETURNING *`;
+                const params = hasMinStock ? [adj.value, parsedMinStock, id] : [adj.value, id];
+                ({ rows } = await dbPool.query(sql, params));
+            } else {
+                const sql = hasMinStock
+                    ? `UPDATE public.products
+                       SET stock = GREATEST($1::int, 0), min_stock = $2::int, updated_at = NOW()
+                       WHERE id::text = $3::text
+                       RETURNING *`
+                    : `UPDATE public.products
+                       SET stock = GREATEST($1::int, 0), updated_at = NOW()
+                       WHERE id::text = $2::text
+                       RETURNING *`;
+                const params = hasMinStock ? [adj.value, parsedMinStock, id] : [adj.value, id];
+                ({ rows } = await dbPool.query(sql, params));
+            }
+
+            if (rows.length === 0) {
+                return res.status(404).json({ success: false, error: 'Producto no encontrado.' });
+            }
+            const product = mapProductRow(rows[0]);
+            return res.status(200).json({
+                success: true,
+                product,
+                lowStock: product.stock <= product.min_stock
+            });
+        }
+
+        const products = readJsonArray(PRODUCTS_FILE, DEFAULT_PRODUCTS).map(mapProductRow);
+        const idx = products.findIndex(p => p.id === id);
+        if (idx === -1) return res.status(404).json({ success: false, error: 'Producto no encontrado.' });
+        products[idx].stock = adj.mode === 'delta'
+            ? Math.max(0, Number(products[idx].stock || 0) + adj.value)
+            : Math.max(0, adj.value);
+        if (hasMinStock) products[idx].min_stock = parsedMinStock;
+        products[idx].updated_at = new Date().toISOString();
+        writeJsonArray(PRODUCTS_FILE, products);
+        return res.status(200).json({ success: true, product: products[idx], lowStock: products[idx].stock <= products[idx].min_stock });
+    } catch (err) {
+        console.error('[PATCH /api/admin/inventory/products/:id/stock Error]:', err);
+        return res.status(500).json({ success: false, error: err.message || 'No se pudo actualizar el stock del producto.' });
+    }
 });
+
+/**
+ * RF-11C. AJUSTAR STOCK DE MATERIAL (PATCH /api/admin/inventory/materials/:id/stock)
+ * Protegido: Administrador, Producción
+ */
+const updateMaterialStockHandler = async (req, res) => {
+    try {
+        const id = String(req.params.id || '').trim();
+        const adj = parseStockAdjustmentPayload(req.body);
+        if (!adj.ok) {
+            return res.status(400).json({ success: false, error: adj.error });
+        }
+        const hasMinStock = req.body?.min_stock !== undefined || req.body?.minStock !== undefined;
+        const parsedMinStock = hasMinStock ? Math.max(0, parseInt(req.body.min_stock ?? req.body.minStock, 10) || 0) : null;
+
+        if (IS_SUPABASE_CONFIGURED && dbPool) {
+            await ensureInventoryMaterialsTable();
+            let rows;
+            if (adj.mode === 'delta') {
+                const sql = hasMinStock
+                    ? `UPDATE public.inventory_materials
+                       SET stock = GREATEST(stock + $1::int, 0), min_stock = $2::int, updated_at = NOW()
+                       WHERE id::text = $3::text
+                       RETURNING *`
+                    : `UPDATE public.inventory_materials
+                       SET stock = GREATEST(stock + $1::int, 0), updated_at = NOW()
+                       WHERE id::text = $2::text
+                       RETURNING *`;
+                const params = hasMinStock ? [adj.value, parsedMinStock, id] : [adj.value, id];
+                ({ rows } = await dbPool.query(sql, params));
+            } else {
+                const sql = hasMinStock
+                    ? `UPDATE public.inventory_materials
+                       SET stock = GREATEST($1::int, 0), min_stock = $2::int, updated_at = NOW()
+                       WHERE id::text = $3::text
+                       RETURNING *`
+                    : `UPDATE public.inventory_materials
+                       SET stock = GREATEST($1::int, 0), updated_at = NOW()
+                       WHERE id::text = $2::text
+                       RETURNING *`;
+                const params = hasMinStock ? [adj.value, parsedMinStock, id] : [adj.value, id];
+                ({ rows } = await dbPool.query(sql, params));
+            }
+
+            if (rows.length === 0) {
+                return res.status(404).json({ success: false, error: 'Material no encontrado.' });
+            }
+            const material = mapMaterialRow(rows[0]);
+            return res.status(200).json({
+                success: true,
+                material,
+                lowStock: material.stock <= material.min_stock
+            });
+        }
+
+        const materials = readJsonArray(INVENTORY_FILE, DEFAULT_INVENTORY_MATERIALS).map(mapMaterialRow);
+        const idx = materials.findIndex(m => m.id === id);
+        if (idx === -1) return res.status(404).json({ success: false, error: 'Material no encontrado.' });
+        materials[idx].stock = adj.mode === 'delta'
+            ? Math.max(0, Number(materials[idx].stock || 0) + adj.value)
+            : Math.max(0, adj.value);
+        if (hasMinStock) materials[idx].min_stock = parsedMinStock;
+        materials[idx].updated_at = new Date().toISOString();
+        writeJsonArray(INVENTORY_FILE, materials);
+        return res.status(200).json({ success: true, material: materials[idx], lowStock: materials[idx].stock <= materials[idx].min_stock });
+    } catch (err) {
+        console.error('[PATCH /api/admin/inventory/materials/:id/stock Error]:', err);
+        return res.status(500).json({ success: false, error: err.message || 'No se pudo actualizar el stock del material.' });
+    }
+};
+
+app.patch('/api/admin/inventory/materials/:id/stock', requireRole(['Administrador', 'Producción']), updateMaterialStockHandler);
+
+/**
+ * RF-11D. ALTA Y BAJA DE MATERIALES INTERNOS (POST / DELETE /api/admin/inventory/materials)
+ * Protegido: Administrador, Producción
+ */
+app.post('/api/admin/inventory/materials', requireRole(['Administrador', 'Producción']), async (req, res) => {
+    try {
+        const { name, category, unit, stock, min_stock, minStock } = req.body || {};
+        if (!name || !String(name).trim()) {
+            return res.status(400).json({ success: false, error: 'El nombre del material es obligatorio.' });
+        }
+
+        const newMaterial = mapMaterialRow({
+            id: `MAT-${Date.now().toString().slice(-6)}`,
+            name: String(name).trim(),
+            category: String(category || 'Insumos de taller').trim(),
+            unit: String(unit || 'pzas').trim(),
+            stock: Math.max(0, parseInt(stock ?? 0, 10) || 0),
+            min_stock: Math.max(0, parseInt(min_stock ?? minStock ?? 5, 10) || 5),
+            updated_at: new Date().toISOString()
+        });
+
+        if (IS_SUPABASE_CONFIGURED && dbPool) {
+            await ensureInventoryMaterialsTable();
+            const { rows } = await dbPool.query(
+                `INSERT INTO public.inventory_materials (id, name, category, unit, stock, min_stock)
+                 VALUES ($1::text, $2::text, $3::text, $4::text, $5::int, $6::int)
+                 RETURNING *`,
+                [
+                    newMaterial.id,
+                    newMaterial.name,
+                    newMaterial.category,
+                    newMaterial.unit,
+                    newMaterial.stock,
+                    newMaterial.min_stock
+                ]
+            );
+            const saved = mapMaterialRow(rows[0]);
+            return res.status(201).json({ success: true, material: saved });
+        }
+
+        const materials = readJsonArray(INVENTORY_FILE, DEFAULT_INVENTORY_MATERIALS).map(mapMaterialRow);
+        materials.push(newMaterial);
+        writeJsonArray(INVENTORY_FILE, materials);
+        return res.status(201).json({ success: true, material: newMaterial });
+    } catch (err) {
+        console.error('[POST /api/admin/inventory/materials Error]:', err);
+        return res.status(500).json({ success: false, error: err.message || 'No se pudo registrar el material.' });
+    }
+});
+
+app.delete('/api/admin/inventory/materials/:id', requireRole(['Administrador', 'Producción']), async (req, res) => {
+    try {
+        const id = String(req.params.id || '').trim();
+        if (IS_SUPABASE_CONFIGURED && dbPool) {
+            await ensureInventoryMaterialsTable();
+            const result = await dbPool.query(
+                'DELETE FROM public.inventory_materials WHERE id::text = $1::text',
+                [id]
+            );
+            if (result.rowCount === 0) {
+                return res.status(404).json({ success: false, error: 'Material no encontrado.' });
+            }
+            return res.status(200).json({ success: true, deletedId: id });
+        }
+
+        const materials = readJsonArray(INVENTORY_FILE, DEFAULT_INVENTORY_MATERIALS).map(mapMaterialRow);
+        const filtered = materials.filter(m => m.id !== id);
+        if (filtered.length === materials.length) {
+            return res.status(404).json({ success: false, error: 'Material no encontrado.' });
+        }
+        writeJsonArray(INVENTORY_FILE, filtered);
+        return res.status(200).json({ success: true, deletedId: id });
+    } catch (err) {
+        console.error('[DELETE /api/admin/inventory/materials/:id Error]:', err);
+        return res.status(500).json({ success: false, error: err.message || 'No se pudo eliminar el material.' });
+    }
+});
+
+// Alias retrocompatibles para /api/inventory
+app.get('/api/inventory', requireRole(['Administrador', 'Producción', 'Ventas']), async (req, res) => {
+    if (IS_SUPABASE_CONFIGURED && dbPool) {
+        try {
+            await ensureInventoryMaterialsTable();
+            const { rows } = await dbPool.query('SELECT * FROM public.inventory_materials ORDER BY created_at ASC, id ASC');
+            return res.status(200).json(rows.map(mapMaterialRow));
+        } catch (err) {
+            console.error('[GET /api/inventory Error]:', err.message);
+        }
+    }
+    return res.status(200).json(readJsonArray(INVENTORY_FILE, DEFAULT_INVENTORY_MATERIALS).map(mapMaterialRow));
+});
+
+app.patch('/api/inventory/:id', requireRole(['Administrador', 'Producción']), updateMaterialStockHandler);
 
 // Promociones y Cupones en Supabase (Protegido para Administrador; la tienda valida mediante POST /api/coupons/validate)
 app.get('/api/coupons', requireAdmin, async (req, res) => {

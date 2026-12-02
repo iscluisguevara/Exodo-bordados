@@ -146,6 +146,80 @@ ALTER TABLE public.quotes ADD COLUMN IF NOT EXISTS logo_name VARCHAR(255);
 
 CREATE INDEX IF NOT EXISTS idx_quotes_created_at ON public.quotes (created_at DESC);
 
+-- 2D. TABLA DE PRODUCTOS Y SERVICIOS (RF-01 — Catálogo público + Gestión CRUD)
+CREATE TABLE IF NOT EXISTS public.products (
+    id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    name TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    category TEXT NOT NULL,
+    price NUMERIC(10, 2) NOT NULL DEFAULT 0,
+    image_url TEXT NULL,
+    stock INTEGER NOT NULL DEFAULT 0,
+    min_stock INTEGER NOT NULL DEFAULT 5,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    model3d TEXT NOT NULL DEFAULT 'none',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS description TEXT DEFAULT '';
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS image_url TEXT;
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS stock INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS min_stock INTEGER NOT NULL DEFAULT 5;
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS model3d TEXT NOT NULL DEFAULT 'none';
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+CREATE INDEX IF NOT EXISTS idx_products_category ON public.products (category);
+CREATE INDEX IF NOT EXISTS idx_products_active ON public.products (is_active);
+
+-- Seed inicial seguro de productos (solo inserta si el ID no existe)
+INSERT INTO public.products (id, name, description, category, price, image_url, stock, min_stock, is_active, model3d) VALUES
+    ('PRD-01', 'Camisa Manga Larga Oxford', 'Algodón Egipcio 100% con cuello estructurado.', 'Bordado en playeras', 890.00, NULL, 45, 10, TRUE, 'long-shirt'),
+    ('PRD-02', 'Camisa Manga Corta', 'Popelina fina respirable de corte contemporáneo.', 'Bordado en playeras', 790.00, NULL, 40, 10, TRUE, 'short-shirt'),
+    ('PRD-03', 'Playera Crewneck Heavyweight', 'Jersey peinado 280 GSM.', 'Bordado en playeras', 520.00, NULL, 120, 25, TRUE, 'tshirt'),
+    ('PRD-04', 'Playera Tipo Polo Piqué', 'Tejido piqué doble panal.', 'Bordado en playeras', 650.00, NULL, 65, 15, TRUE, 'polo'),
+    ('PRD-05', 'Hoodie Boxy 450 GSM', 'Felpa francesa pesada.', 'Bordado en playeras', 1150.00, NULL, 30, 8, TRUE, 'hoodie'),
+    ('PRD-06', 'Gorra Estructurada 6 Paneles', 'Sarga de algodón cepillado.', 'Bordado en gorras', 450.00, NULL, 85, 20, TRUE, 'cap'),
+    ('PRD-07', 'Gorro Beanie Fisherman', 'Tejido de punto acanalado.', 'Bordado en gorras', 420.00, NULL, 50, 12, TRUE, 'beanie'),
+    ('PRD-08', 'Taza Cerámica Personalizada 11oz', 'Sublimación HD resistente al microondas.', 'Tazas personalizadas', 180.00, NULL, 160, 30, TRUE, 'none'),
+    ('PRD-09', 'Vaso Térmico Acero 20oz', 'Grabado láser o impresión UV de alta durabilidad.', 'Vasos personalizados', 320.00, NULL, 45, 12, TRUE, 'none'),
+    ('PRD-10', 'Tarjetas de Presentación (100 pzas)', 'Papel couché 350g con laminado mate.', 'Tarjetas de presentación', 290.00, NULL, 80, 15, TRUE, 'none'),
+    ('PRD-11', 'Lona Publicitaria Front 13oz (m²)', 'Impresión gran formato resistente a exterior.', 'Lonas publicitarias', 220.00, NULL, 55, 10, TRUE, 'none'),
+    ('PRD-12', 'Plumas y Artículos Promocionales (50 pzas)', 'Serigrafía a 1 tinta para eventos o empresas.', 'Artículos promocionales', 650.00, NULL, 40, 10, TRUE, 'none'),
+    ('PRD-13', 'Pulsera Bordada (Prueba MP)', 'Pulsera textil tejida ajustable de $1 MXN para pruebas de Mercado Pago.', 'Artículos promocionales', 1.00, NULL, 200, 10, TRUE, 'wristband'),
+    ('PRD-14', 'Impresión DTF / Vinil Textil Full-Color (Pliego)', 'Transferencia digital HD de alta adherencia y tacto suave.', 'Impresión digital', 195.00, NULL, 90, 20, TRUE, 'none')
+ON CONFLICT (id) DO NOTHING;
+
+-- 2E. TABLA DE MATERIALES E INSUMOS DE INVENTARIO (RF-11)
+CREATE TABLE IF NOT EXISTS public.inventory_materials (
+    id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    name TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'Insumos de taller',
+    unit TEXT NOT NULL DEFAULT 'pzas',
+    stock INTEGER NOT NULL DEFAULT 0,
+    min_stock INTEGER NOT NULL DEFAULT 5,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE public.inventory_materials ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT 'Insumos de taller';
+ALTER TABLE public.inventory_materials ADD COLUMN IF NOT EXISTS unit TEXT NOT NULL DEFAULT 'pzas';
+ALTER TABLE public.inventory_materials ADD COLUMN IF NOT EXISTS stock INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE public.inventory_materials ADD COLUMN IF NOT EXISTS min_stock INTEGER NOT NULL DEFAULT 5;
+ALTER TABLE public.inventory_materials ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+-- Seed inicial seguro de materiales de taller
+INSERT INTO public.inventory_materials (id, name, category, unit, stock, min_stock) VALUES
+    ('MAT-01', 'Conos de Hilo Bordado Rayón (Surtido)', 'Bordado', 'conos', 60, 15),
+    ('MAT-02', 'Tinta DTF / Sublimación CMYK + Blanco', 'Impresión digital', 'litros', 12, 4),
+    ('MAT-03', 'Vinil Textil Termoadhesivo PU', 'Impresión digital', 'metros', 45, 15),
+    ('MAT-04', 'Papel Transfer / Film DTF A3', 'Impresión digital', 'pzas', 180, 40),
+    ('MAT-05', 'Rollo Lona Frontlit 13 oz', 'Lonas publicitarias', 'rollos', 10, 3),
+    ('MAT-06', 'Entretela / Backing para Bordado', 'Bordado', 'metros', 35, 10)
+ON CONFLICT (id) DO NOTHING;
+
 -- Seed de cupones iniciales en Supabase
 INSERT INTO public.coupons (
     code,

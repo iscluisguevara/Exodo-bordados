@@ -711,6 +711,71 @@ th {
     display: none !important;
 }
 
+.inline-check-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.8rem;
+    font-weight: 600;
+    padding: 0 0.4rem;
+    white-space: nowrap;
+}
+
+.inv-section-heading {
+    font-size: 0.95rem;
+    font-weight: 700;
+    margin: 0.9rem 0 0.65rem;
+    color: var(--ink);
+}
+
+.low-stock-banner {
+    background: #FDECEC;
+    border: 1px solid #E5A4A4;
+    border-left: 4px solid var(--danger);
+    color: #8A1C1C;
+    padding: 0.85rem 1rem;
+    margin-bottom: 1.15rem;
+    font-size: 0.82rem;
+    line-height: 1.5;
+}
+
+.stock-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex-wrap: wrap;
+}
+
+.btn-step {
+    width: 28px;
+    height: 28px;
+    border: 1px solid var(--border);
+    background: #fff;
+    color: var(--ink);
+    font-weight: 700;
+    font-size: 0.9rem;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.btn-step:hover {
+    background: var(--ink);
+    color: #fff;
+    border-color: var(--ink);
+}
+
+.prod-mini-thumb {
+    width: 34px;
+    height: 34px;
+    object-fit: cover;
+    border: 1px solid var(--border);
+    vertical-align: middle;
+    margin-right: 0.45rem;
+    background: #FAF8F5;
+}
+
 /* MODAL DETALLE DE PEDIDO */
 .modal-backdrop {
     position: fixed;
