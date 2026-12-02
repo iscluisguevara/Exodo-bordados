@@ -450,6 +450,14 @@ function applyRoleBasedVisibility(role) {
     const roleKey = normalizeRoleKey(role);
     const allowedTabs = ROLE_ALLOWED_TABS[roleKey] || ['orders'];
 
+    // Botón "Usuarios y Permisos" en el header visible únicamente para Administrador
+    const navUsersLink = document.getElementById('nav-admin-users-link');
+    if (navUsersLink) {
+        const isAdmin = roleKey === 'administrador';
+        navUsersLink.hidden = !isAdmin;
+        navUsersLink.classList.toggle('is-hidden', !isAdmin);
+    }
+
     let firstVisibleBtn = null;
     let activeStillAllowed = false;
 

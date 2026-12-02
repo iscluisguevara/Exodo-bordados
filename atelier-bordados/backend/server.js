@@ -1270,26 +1270,52 @@ async function listOrdersByCustomerEmailFromStore(email) {
 async function listAllUsersFromStore() {
     if (IS_SUPABASE_CONFIGURED && dbPool) {
         const { rows } = await dbPool.query(
-            'SELECT * FROM public.users ORDER BY created_at DESC'
+            `SELECT id, name, full_name, email, role, provider, auth_provider, avatar_url, created_at, updated_at
+             FROM public.users
+             ORDER BY created_at DESC, name ASC`
         );
-        return rows.map(r => sanitizeUser(mapUserRowFromDb(r)));
+        return rows.map(r => {
+            const safe = sanitizeUser(mapUserRowFromDb(r));
+            return {
+                ...safe,
+                created_at: r.created_at ? new Date(r.created_at).toISOString() : safe.createdAt
+            };
+        });
     }
-    return readJsonArray(USERS_FILE, []).map(u => sanitizeUser(u));
+    return readJsonArray(USERS_FILE, []).map(u => {
+        const safe = sanitizeUser(u);
+        return {
+            ...safe,
+            created_at: safe.createdAt || null
+        };
+    });
 }
 
-async function updateUserRoleInStore(userId, targetRole) {
+async function updateUserRoleInStore(userId, targetRole, actorUser = null) {
     const cleanId = String(userId || '').trim();
     const canonicalRole = toCanonicalRole(targetRole);
 
     if (IS_SUPABASE_CONFIGURED && dbPool) {
         const { rows: existingRows } = await dbPool.query(
-            'SELECT * FROM public.users WHERE CAST(id AS TEXT) = $1 LIMIT 1',
+            'SELECT id, name, full_name, email, role, provider, auth_provider, google_id, google_oauth_disabled, created_at, updated_at FROM public.users WHERE id::text = $1::text LIMIT 1',
             [cleanId]
         );
         if (existingRows.length === 0) {
             return { ok: false, status: 404, error: 'Usuario no encontrado en Supabase.' };
         }
         const existingUser = mapUserRowFromDb(existingRows[0]);
+        if (
+            actorUser &&
+            !isAdminRole(canonicalRole) &&
+            (String(existingUser.id) === String(actorUser.id) ||
+                String(existingUser.email || '').toLowerCase() === String(actorUser.email || '').toLowerCase())
+        ) {
+            return {
+                ok: false,
+                status: 400,
+                error: 'No puedes quitarte tu propio rol de Administrador desde tu sesión actual.'
+            };
+        }
         if (isReservedAdminEmail(existingUser.email) && !isAdminRole(canonicalRole)) {
             return {
                 ok: false,
@@ -1306,18 +1332,21 @@ async function updateUserRoleInStore(userId, targetRole) {
         }
 
         const googleDisabled = isAdminRole(canonicalRole) ? true : Boolean(existingUser.googleOauthDisabled);
-        const { rows } = await dbPool.query(
+        const updateRes = await dbPool.query(
             `UPDATE public.users
-             SET role = $1,
-                 google_oauth_disabled = $2,
+             SET role = $1::text,
+                 google_oauth_disabled = $2::boolean,
                  updated_at = NOW()
-             WHERE CAST(id AS TEXT) = $3
-             RETURNING *`,
+             WHERE id::text = $3::text
+             RETURNING id, name, full_name, email, role, provider, auth_provider, avatar_url, created_at, updated_at`,
             [canonicalRole, googleDisabled, cleanId]
         );
+        if (updateRes.rowCount === 0 || !updateRes.rows.length) {
+            return { ok: false, status: 404, error: 'Usuario no encontrado en base de datos.' };
+        }
         return {
             ok: true,
-            user: sanitizeUser(mapUserRowFromDb(rows[0]))
+            user: sanitizeUser(mapUserRowFromDb(updateRes.rows[0]))
         };
     }
 
@@ -1326,10 +1355,51 @@ async function updateUserRoleInStore(userId, targetRole) {
     if (idx === -1) {
         return { ok: false, status: 404, error: 'Usuario no encontrado.' };
     }
+    if (
+        actorUser &&
+        !isAdminRole(canonicalRole) &&
+        (String(users[idx].id) === String(actorUser.id) ||
+            String(users[idx].email || '').toLowerCase() === String(actorUser.email || '').toLowerCase())
+    ) {
+        return { ok: false, status: 400, error: 'No puedes quitarte tu propio rol de Administrador desde tu sesión actual.' };
+    }
     if (isReservedAdminEmail(users[idx].email) && !isAdminRole(canonicalRole)) {
         return { ok: false, status: 403, error: 'No es posible degradar el rol de la cuenta principal de Administrador.' };
     }
     users[idx].role = canonicalRole;
+    users[idx].updatedAt = new Date().toISOString();
+    writeJsonArray(USERS_FILE, users);
+    return { ok: true, user: sanitizeUser(users[idx]) };
+}
+
+async function updateUserPasswordInStore(userId, newPlainPassword) {
+    const cleanId = String(userId || '').trim();
+    const newHash = hashPassword(String(newPlainPassword));
+
+    if (IS_SUPABASE_CONFIGURED && dbPool) {
+        const result = await dbPool.query(
+            `UPDATE public.users
+             SET password_hash = $1::text,
+                 updated_at = NOW()
+             WHERE id::text = $2::text
+             RETURNING id, name, full_name, email, role, provider, auth_provider, created_at, updated_at`,
+            [newHash, cleanId]
+        );
+        if (result.rowCount === 0 || !result.rows.length) {
+            return { ok: false, status: 404, error: 'Usuario no encontrado en base de datos.' };
+        }
+        return {
+            ok: true,
+            user: sanitizeUser(mapUserRowFromDb(result.rows[0]))
+        };
+    }
+
+    const users = readJsonArray(USERS_FILE, []);
+    const idx = users.findIndex(u => String(u.id) === cleanId);
+    if (idx === -1) {
+        return { ok: false, status: 404, error: 'Usuario no encontrado.' };
+    }
+    users[idx].passwordHash = newHash;
     users[idx].updatedAt = new Date().toISOString();
     writeJsonArray(USERS_FILE, users);
     return { ok: true, user: sanitizeUser(users[idx]) };
@@ -3201,7 +3271,7 @@ app.patch('/api/admin/users/:id/role', requireRole(['Administrador']), async (re
             });
         }
 
-        const result = await updateUserRoleInStore(userId, requestedRole);
+        const result = await updateUserRoleInStore(userId, requestedRole, req.authUser);
         if (!result.ok) {
             return res.status(result.status || 400).json({
                 success: false,
@@ -3218,7 +3288,46 @@ app.patch('/api/admin/users/:id/role', requireRole(['Administrador']), async (re
         console.error('[RF-15 Admin Users Error] PATCH /api/admin/users/:id/role:', error);
         return res.status(500).json({
             success: false,
-            error: 'No se pudo actualizar el rol del usuario en Supabase.'
+            error: error.message || 'No se pudo actualizar el rol del usuario en Supabase.'
+        });
+    }
+});
+
+/**
+ * 5C-3. CAMBIO DE CONTRASEÑA POR ADMINISTRADOR (PATCH /api/admin/users/:id/password)
+ * Protegido estrictamente para Administrador. Cifra con hashPassword (crypto.scryptSync 64B + salt 16B)
+ * y actualiza la columna password_hash en public.users con casts explícitos ::text.
+ */
+app.patch('/api/admin/users/:id/password', requireRole(['Administrador']), async (req, res) => {
+    try {
+        const userId = String(req.params.id || '').trim();
+        const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+        if (!password || password.length < 6) {
+            return res.status(400).json({
+                success: false,
+                error: 'La nueva contraseña debe tener al menos 6 caracteres.'
+            });
+        }
+
+        const result = await updateUserPasswordInStore(userId, password);
+        if (!result.ok) {
+            return res.status(result.status || 404).json({
+                success: false,
+                error: result.error
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            user: result.user,
+            message: `Contraseña de ${result.user.email} actualizada correctamente.`
+        });
+    } catch (error) {
+        console.error('[RF-15 Admin Password Error] PATCH /api/admin/users/:id/password:', error);
+        return res.status(500).json({
+            success: false,
+            error: error.message || 'No se pudo actualizar la contraseña del usuario en Supabase.'
         });
     }
 });

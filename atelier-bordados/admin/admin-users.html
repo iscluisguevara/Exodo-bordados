@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>EXODO — Gestión de Usuarios y Permisos</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/admin/admin.css">
+</head>
+<body>
+    <!-- BARRA SUPERIOR -->
+    <header class="admin-navbar">
+        <div class="brand">EXODO <span>/ USUARIOS Y PERMISOS</span></div>
+        <div class="navbar-right">
+            <div id="admin-user-bar" class="admin-user-bar is-hidden" hidden>
+                <span id="admin-db-badge" class="db-badge">Supabase PostgreSQL</span>
+                <span id="admin-user-email" class="admin-email-pill"></span>
+                <button type="button" id="btn-admin-logout" class="btn-logout">Cerrar Sesión</button>
+            </div>
+            <nav class="navbar-links">
+                <a href="admin.html" class="nav-users-btn">← Volver al Panel</a>
+                <a href="../home/index.html">Tienda</a>
+            </nav>
+        </div>
+    </header>
+
+    <!-- GUARDIA DE ACCESO EXCLUSIVO ADMINISTRADOR -->
+    <section id="users-guard-view" class="login-gate-wrapper">
+        <div class="login-card" style="text-align: center;">
+            <div class="login-card-header">
+                <span class="login-eyebrow" id="users-guard-eyebrow">VERIFICANDO PERMISOS</span>
+                <h1 id="users-guard-title">Validando sesión...</h1>
+                <p id="users-guard-message">Comprobando credenciales exclusivas de Administrador.</p>
+            </div>
+            <div id="users-guard-actions" class="is-hidden" hidden style="margin-top: 1.25rem;">
+                <a id="users-guard-redirect-link" href="../home/index.html" class="btn-login-submit" style="display: inline-block; text-decoration: none; text-align: center;">
+                    Volver al Inicio →
+                </a>
+            </div>
+        </div>
+    </section>
+
+    <!-- CONTENIDO PRINCIPAL (OCULTO HASTA VALIDAR ROL ADMINISTRADOR) -->
+    <main id="users-main-view" class="admin-container is-hidden" hidden>
+        <!-- RESUMEN DE USUARIOS POR ROL -->
+        <section class="kpi-grid">
+            <div class="kpi-card">
+                <span class="kpi-label">TOTAL USUARIOS</span>
+                <strong id="kpi-users-total">0</strong>
+            </div>
+            <div class="kpi-card">
+                <span class="kpi-label">ADMINISTRADORES</span>
+                <strong id="kpi-users-admins">0</strong>
+            </div>
+            <div class="kpi-card">
+                <span class="kpi-label">EQUIPO TALLER / VENTAS</span>
+                <strong id="kpi-users-staff">0</strong>
+            </div>
+            <div class="kpi-card">
+                <span class="kpi-label">CLIENTES</span>
+                <strong id="kpi-users-clients">0</strong>
+            </div>
+        </section>
+
+        <!-- PANEL DE GESTIÓN DE USUARIOS -->
+        <section class="tab-panel active">
+            <div class="panel-header-row">
+                <div>
+                    <h2>Directorio de Usuarios, Roles y Contraseñas</h2>
+                    <p class="panel-subtitle">Administra los 5 niveles de acceso en Supabase (`public.users`) y actualiza contraseñas de forma segura.</p>
+                </div>
+                <div class="orders-toolbar">
+                    <input
+                        type="search"
+                        id="users-search-input"
+                        class="toolbar-input"
+                        placeholder="Buscar por nombre, correo o rol..."
+                    >
+                    <button type="button" id="btn-refresh-users" class="btn-dark">↻ Actualizar</button>
+                </div>
+            </div>
+
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Nombre</th>
+                            <th>Correo electrónico</th>
+                            <th>Rol y Permisos</th>
+                            <th>Contraseña</th>
+                        </tr>
+                    </thead>
+                    <tbody id="users-directory-tbody">
+                        <tr><td colspan="4">Cargando usuarios desde Supabase...</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </main>
+
+    <!-- MODAL PARA CAMBIAR CONTRASEÑA DE USUARIO -->
+    <div id="password-modal" class="modal-backdrop is-hidden" hidden>
+        <div class="modal-card pwd-modal-card" role="dialog" aria-modal="true" aria-labelledby="pwd-modal-title">
+            <div class="modal-header">
+                <div>
+                    <span class="modal-eyebrow">SEGURIDAD • CAMBIO DE CONTRASEÑA</span>
+                    <h3 id="pwd-modal-title">Actualizar contraseña</h3>
+                </div>
+                <button type="button" id="btn-close-pwd-modal" class="btn-modal-close" aria-label="Cerrar">✕</button>
+            </div>
+            <div class="modal-body">
+                <div id="pwd-modal-user-info" class="pwd-modal-user"></div>
+                <form id="change-password-form" autocomplete="off">
+                    <div class="form-field">
+                        <label for="new-user-password">Nueva contraseña (mínimo 6 caracteres)</label>
+                        <div class="password-input-wrap">
+                            <input
+                                type="password"
+                                id="new-user-password"
+                                minlength="6"
+                                required
+                                placeholder="Ingresa la nueva contraseña"
+                                autocomplete="new-password"
+                            >
+                            <button type="button" id="btn-toggle-new-pwd" class="btn-eye">Ver</button>
+                        </div>
+                    </div>
+
+                    <div class="form-field" style="margin-top: 0.85rem;">
+                        <label for="confirm-user-password">Confirmar nueva contraseña</label>
+                        <input
+                            type="password"
+                            id="confirm-user-password"
+                            minlength="6"
+                            required
+                            placeholder="Repite la nueva contraseña"
+                            autocomplete="new-password"
+                        >
+                    </div>
+
+                    <div id="pwd-modal-error" class="login-alert is-hidden" role="alert" hidden style="margin-top: 0.85rem;"></div>
+
+                    <div class="pwd-modal-actions">
+                        <button type="button" id="btn-cancel-pwd-modal" class="btn-outline">Cancelar</button>
+                        <button type="submit" id="btn-save-pwd-modal" class="btn-dark">Guardar contraseña</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- NOTIFICACIÓN TOAST -->
+    <div id="admin-toast" class="admin-toast is-hidden" hidden></div>
+
+    <script src="admin-users.js?v=20261201"></script>
+</body>
+</html>

@@ -827,6 +827,47 @@ th {
     }
 }
 
+.nav-users-btn {
+    background: var(--accent);
+    color: #fff !important;
+    padding: 0.42rem 0.85rem;
+    font-size: 0.78rem;
+    font-weight: 600;
+    letter-spacing: 0.4px;
+    border: 1px solid var(--accent);
+    transition: opacity 0.2s ease;
+}
+
+.nav-users-btn:hover {
+    opacity: 0.9;
+}
+
+.role-action-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+}
+
+.pwd-modal-card {
+    max-width: 460px;
+}
+
+.pwd-modal-user {
+    background: #FAF8F5;
+    border: 1px solid var(--border);
+    padding: 0.75rem 0.9rem;
+    margin-bottom: 1rem;
+    font-size: 0.84rem;
+}
+
+.pwd-modal-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.6rem;
+    margin-top: 1.1rem;
+}
+
 /* MODAL DETALLE DE PEDIDO */
 .modal-backdrop {
     position: fixed;
