@@ -37,7 +37,10 @@
     },
     {
       "src": "^/$",
-      "dest": "/home/index.html"
+      "status": 302,
+      "headers": {
+        "Location": "/home/index.html"
+      }
     },
     {
       "src": "^/(home|login|Models|admin|footer|assets)/(.*)$",
