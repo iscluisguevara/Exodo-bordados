@@ -320,61 +320,49 @@
         </div>
     </section>
 
-    <!-- 03 / GALERÍA DE TRABAJOS REALIZADOS -->
+    <!-- 03 / GALERÍA DE TRABAJOS REALIZADOS (RF-17) -->
     <section class="gallery-section" id="galeria">
         <div class="section-header">
             <div>
                 <p class="eyebrow">03 / PORTAFOLIO DE TALLER</p>
                 <h2 class="section-title">Trabajos terminados con <em>precisión artesanal</em></h2>
             </div>
+            <a href="#cotizacion" class="btn-outline">Cotizar un proyecto similar →</a>
         </div>
 
-        <div class="gallery-grid">
-            <article class="gallery-card">
-                <div class="gallery-visual" style="background: linear-gradient(135deg, #1b1b1d, #323236);">
-                    <span class="gallery-tag">BORDADO 3D • 8,400 PUNTADAS</span>
-                    <div class="gallery-emblem">✦ ESCUDO CORPORATIVO</div>
-                </div>
-                <div class="gallery-info">
-                    <h3>Uniformes Ejecutivos Oxford</h3>
-                    <p>Bordado en hilo satinado dorado sobre camisa 100% algodón egipcio para despacho arquitectónico.</p>
-                </div>
-            </article>
-
-            <article class="gallery-card">
-                <div class="gallery-visual" style="background: linear-gradient(135deg, #4b1d24, #261013);">
-                    <span class="gallery-tag">HEADWEAR • RELIEVE PUFF</span>
-                    <div class="gallery-emblem">◈ GORRA 6 PANELES</div>
-                </div>
-                <div class="gallery-info">
-                    <h3>Colección Gorras Sarga Cepillada</h3>
-                    <p>Bordado frontal de alto relieve con hilo rayon resistente a intemperie y lavado industrial.</p>
-                </div>
-            </article>
-
-            <article class="gallery-card">
-                <div class="gallery-visual" style="background: linear-gradient(135deg, #1e2d27, #111a16);">
-                    <span class="gallery-tag">ESTAMPADO DTF HD • 300 DPI</span>
-                    <div class="gallery-emblem">❖ STREETWEAR 280 GSM</div>
-                </div>
-                <div class="gallery-info">
-                    <h3>Playeras Heavyweight Edición Limitada</h3>
-                    <p>Transferencia serigráfica de alta definición con degradados complejos y tacto ultra suave.</p>
-                </div>
-            </article>
-
-            <article class="gallery-card">
-                <div class="gallery-visual" style="background: linear-gradient(135deg, #3c3226, #1d1812);">
-                    <span class="gallery-tag">IMPRENTA & PROMOCIONALES</span>
-                    <div class="gallery-emblem">▣ KIT EMPRESARIAL</div>
-                </div>
-                <div class="gallery-info">
-                    <h3>Tazas, Termos y Papelería Corporativa</h3>
-                    <p>Sublimación envolvente en cerámica, grabado láser en acero inoxidable y tarjetas laminadas mate.</p>
-                </div>
-            </article>
+        <!-- Filtros por categoría (RF-17) -->
+        <div class="gallery-filters" id="gallery-filters">
+            <button type="button" class="filter-btn active" data-gallery-filter="all">Todos</button>
+            <button type="button" class="filter-btn" data-gallery-filter="bordado">Playeras y Hoodies</button>
+            <button type="button" class="filter-btn" data-gallery-filter="gorras">Gorras y Beanies</button>
+            <button type="button" class="filter-btn" data-gallery-filter="tazas">Tazas y Vasos</button>
+            <button type="button" class="filter-btn" data-gallery-filter="imprenta">Impresión y Lonas</button>
         </div>
+
+        <!-- Contenedor dinámico del portafolio -->
+        <div class="gallery-grid" id="portfolio-gallery-grid"></div>
     </section>
+
+    <!-- Modal Lightbox para ver el trabajo terminado en detalle -->
+    <div id="gallery-lightbox" class="gallery-lightbox hidden" aria-hidden="true">
+        <div class="gallery-lightbox-backdrop" data-close-lightbox></div>
+        <div class="gallery-lightbox-dialog" role="dialog" aria-modal="true" aria-labelledby="lightbox-title">
+            <button type="button" class="gallery-lightbox-close" data-close-lightbox aria-label="Cerrar vista previa">✕</button>
+            <div class="gallery-lightbox-media">
+                <img id="lightbox-img" src="" alt="">
+                <div id="lightbox-fallback" class="gallery-fallback-visual hidden"></div>
+            </div>
+            <div class="gallery-lightbox-body">
+                <span id="lightbox-tag" class="gallery-modal-tag"></span>
+                <h3 id="lightbox-title"></h3>
+                <p id="lightbox-desc"></p>
+                <ul id="lightbox-specs" class="gallery-modal-specs"></ul>
+                <div class="gallery-modal-actions">
+                    <a id="lightbox-cta" href="../Models/models.html" class="btn-primary">Personalizar similar →</a>
+                </div>
+            </div>
+        </div>
+    </div>
 
     <!-- 04 / SEGUIMIENTO DE PRODUCCIÓN Y SOLICITUD DE COTIZACIONES -->
     <section class="operations-section" id="rastreo">
