@@ -120,6 +120,11 @@ function isStaffRole(role) {
     return ['administrador', 'disenador', 'produccion', 'ventas'].includes(normalizeRoleKey(role));
 }
 
+function isPaidPaymentStatus(status) {
+    const normalized = String(status || '').trim().toLowerCase();
+    return ['pagado', 'pagado_simulado', 'approved', 'paid'].includes(normalized);
+}
+
 // Etapas oficiales de producción para pedidos (RF-09: 7 etapas exactas)
 const PRODUCTION_STAGES = [
     'Cotización',
@@ -1260,6 +1265,7 @@ async function updateOrderStageInStore(idOrFolio, newStage) {
             const cols = await ensureOrdersSchemaReady(forceRefresh);
             const setParts = [];
             const params = [];
+            const shouldMarkPaid = stripAccents(canonicalStage).toLowerCase() !== 'cotizacion';
 
             if (!cols || cols.has('production_stage')) {
                 params.push(canonicalStage);
@@ -1273,6 +1279,11 @@ async function updateOrderStageInStore(idOrFolio, newStage) {
                 // Fallback seguro si no se pudieron inspeccionar columnas
                 params.push(canonicalStage);
                 setParts.push(`production_stage = $${params.length}::text`);
+            }
+            // Al salir de Cotización, marcar automáticamente el pago como PAGADO dentro del mismo UPDATE
+            if (shouldMarkPaid && (!cols || cols.has('payment_status'))) {
+                params.push('PAGADO');
+                setParts.push(`payment_status = $${params.length}::text`);
             }
             if (!cols || cols.has('updated_at')) {
                 setParts.push('updated_at = NOW()');
@@ -1328,6 +1339,10 @@ async function updateOrderStageInStore(idOrFolio, newStage) {
         if (idx !== -1) {
             localOrders[idx].status = canonicalStage;
             localOrders[idx].production_stage = canonicalStage;
+            if (stripAccents(canonicalStage).toLowerCase() !== 'cotizacion') {
+                localOrders[idx].payment_status = 'PAGADO';
+                if (localOrders[idx].payment) localOrders[idx].payment.status = 'PAGADO';
+            }
             localOrders[idx].updated_at = new Date().toISOString();
             writeJsonArray(ORDERS_FILE, localOrders);
             if (!updatedOrder) {
@@ -2159,16 +2174,21 @@ app.post('/api/orders', async (req, res) => {
 
         const paymentStatusMap = {
             mercadopago: 'pending',
-            card: 'PAGADO_SIMULADO',
-            paypal: 'PAGADO_SIMULADO',
+            card: 'PAGADO',
+            paypal: 'PAGADO',
             transfer: 'PENDIENTE_COMPROBANTE_SPEI',
             branch: 'PENDIENTE_PAGO_SUCURSAL'
         };
 
+        const rawProvidedPayStatus = (payment && payment.status) ? String(payment.status).trim() : '';
+        const resolvedPayStatus = rawProvidedPayStatus
+            ? (isPaidPaymentStatus(rawProvidedPayStatus) ? 'PAGADO' : rawProvidedPayStatus)
+            : paymentStatusMap[paymentMethod];
+
         const sanitizedPayment = {
             method: paymentMethod,
             methodLabel: (payment && payment.methodLabel) ? String(payment.methodLabel) : paymentMethod,
-            status: (payment && payment.status) ? String(payment.status) : paymentStatusMap[paymentMethod],
+            status: resolvedPayStatus,
             reference: (payment && payment.reference) ? String(payment.reference) : `REF-${folio}`,
             cardLast4: (paymentMethod === 'card' && payment && payment.cardLast4) ? String(payment.cardLast4).slice(-4) : null,
             cardHolder: (paymentMethod === 'card' && payment && payment.cardHolder) ? String(payment.cardHolder).trim() : null,
@@ -2220,7 +2240,7 @@ app.post('/api/orders', async (req, res) => {
         let orderEmailResult = null;
         try {
             orderEmailResult = await sendOrderNotificationEmail('order_created', savedOrder);
-            if (['PAGADO_SIMULADO', 'APPROVED'].includes(String(sanitizedPayment.status || '').toUpperCase())) {
+            if (isPaidPaymentStatus(sanitizedPayment.status)) {
                 sendOrderNotificationEmail('payment_confirmed', savedOrder).catch(mailErr =>
                     console.error('[Mail Error] payment_confirmed:', mailErr)
                 );
@@ -2911,6 +2931,48 @@ app.get('/api/orders', requireRole(STAFF_ROLES), async (req, res) => {
         return res.status(500).json({
             success: false,
             error: 'No se pudo consultar el listado de pedidos.'
+        });
+    }
+});
+
+/**
+ * 5D-1. REPORTE DE VENTAS Y KPIs (GET /api/admin/reports)
+ * Suma en totalSales ÚNICAMENTE pedidos con payment_status pagado (PAGADO, PAGADO_SIMULADO, approved, paid).
+ */
+app.get('/api/admin/reports', requireRole(['Administrador', 'Ventas']), async (req, res) => {
+    try {
+        const allOrders = await listOrdersFromStore();
+        const paidOrders = allOrders.filter(o => isPaidPaymentStatus(o.payment_status || o.payment?.status));
+        const totalSales = Math.round(
+            paidOrders.reduce((acc, o) => acc + (Number(o.total ?? o.pricing?.total ?? 0) || 0), 0) * 100
+        ) / 100;
+
+        const productCounts = {};
+        const clientCounts = {};
+        paidOrders.forEach(o => {
+            const items = Array.isArray(o.items) && o.items.length > 0 ? o.items : (o.order ? [o.order] : []);
+            items.forEach(it => {
+                const name = it.garmentName || 'Otro';
+                productCounts[name] = (productCounts[name] || 0) + (Number(it.quantity) || 1);
+            });
+            const client = o.customer_name || o.user?.name || 'Cliente';
+            clientCounts[client] = (clientCounts[client] || 0) + 1;
+        });
+
+        return res.status(200).json({
+            success: true,
+            totalSales,
+            totalOrders: allOrders.length,
+            paidOrdersCount: paidOrders.length,
+            pendingOrdersCount: allOrders.length - paidOrders.length,
+            topProducts: productCounts,
+            topClients: clientCounts
+        });
+    } catch (error) {
+        console.error('Error en GET /api/admin/reports:', error);
+        return res.status(500).json({
+            success: false,
+            error: error.message || 'No se pudo generar el reporte de ventas.'
         });
     }
 });

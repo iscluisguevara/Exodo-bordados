@@ -336,11 +336,11 @@ INSERT INTO public.orders (
     1858.32,
     'EXODO10',
     'card',
-    'PAGADO_SIMULADO',
+    'PAGADO',
     '{
         "method": "card",
         "methodLabel": "Tarjeta de Crédito / Débito",
-        "status": "PAGADO_SIMULADO",
+        "status": "PAGADO",
         "reference": "REF-AH-2026-5250",
         "cardLast4": "4821",
         "cardHolder": "VALERIA MONTES"
@@ -440,11 +440,11 @@ INSERT INTO public.orders (
     2088.00,
     'ATELIER150',
     'paypal',
-    'PAGADO_SIMULADO',
+    'PAGADO',
     '{
         "method": "paypal",
         "methodLabel": "PayPal Express",
-        "status": "PAGADO_SIMULADO",
+        "status": "PAGADO",
         "reference": "PP-9042-EXODO",
         "paypalEmail": "mariana.v@boutiqueaura.com"
     }'::jsonb,

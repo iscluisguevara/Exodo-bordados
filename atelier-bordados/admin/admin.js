@@ -630,11 +630,18 @@ async function loadAllDashboardData() {
     renderReports(adminState.orders, adminState.quotes);
 }
 
+function isPaidStatus(order) {
+    const raw = String(order?.payment_status || order?.payment?.status || '').trim().toLowerCase();
+    return ['pagado', 'pagado_simulado', 'approved', 'paid'].includes(raw);
+}
+
 function renderKPIs() {
     const orders = adminState.orders;
     const inventory = adminState.inventory;
 
-    const totalSales = orders.reduce((acc, o) => acc + getOrderTotal(o), 0);
+    // Sumar en VENTAS TOTALES únicamente pedidos pagados (badge verde PAGADO)
+    const paidOrders = orders.filter(isPaidStatus);
+    const totalSales = paidOrders.reduce((acc, o) => acc + getOrderTotal(o), 0);
     const activeInWorkshop = orders.filter(o => getOrderStage(o) !== 'Entregado').length;
     const deliveredCount = orders.filter(o => getOrderStage(o) === 'Entregado').length;
     const clients = new Set(
@@ -721,14 +728,14 @@ function formatPaymentBadge(order) {
         branch: 'Sucursal'
     };
     const method = order.payment_method || order.payment?.method || 'branch';
-    const status = String(order.payment_status || order.payment?.status || 'pending');
-    const upperStatus = status.toUpperCase();
-    const isPaid = upperStatus === 'APPROVED' || upperStatus.includes('PAGADO');
+    const rawStatus = String(order.payment_status || order.payment?.status || 'pending').trim();
+    const isPaid = isPaidStatus(order);
     const badgeClass = isPaid ? 'badge-ok' : 'badge-warn';
+    const displayLabel = isPaid ? 'PAGADO' : rawStatus;
 
     return `
         <div><strong>${escapeHtml(methodMap[method] || method)}</strong></div>
-        <span class="${badgeClass}">${escapeHtml(status)}</span>
+        <span class="${badgeClass}">${escapeHtml(displayLabel)}</span>
     `;
 }
 
@@ -841,20 +848,30 @@ async function updateOrderStatus(folio, status) {
             return;
         }
 
-        // Actualizar estado en memoria inmediatamente para reflejar en tabla, contadores y KPIs
+        // Actualizar estado en memoria inmediatamente para reflejar pago PAGADO, tabla, KPI VENTAS TOTALES y reportes
         const idx = adminState.orders.findIndex(o => getOrderFolio(o) === folio);
         if (idx !== -1) {
+            const returnedOrder = data.order || {};
+            const nextPaymentStatus = returnedOrder.payment_status
+                || (stripAccents(status).toLowerCase() !== 'cotizacion' ? 'PAGADO' : adminState.orders[idx].payment_status);
             adminState.orders[idx] = {
                 ...adminState.orders[idx],
-                ...(data.order || {}),
+                ...returnedOrder,
                 status,
-                production_stage: status
+                production_stage: status,
+                payment_status: nextPaymentStatus,
+                payment: {
+                    ...(adminState.orders[idx].payment || {}),
+                    ...(returnedOrder.payment || {}),
+                    status: nextPaymentStatus
+                }
             };
         }
 
         renderKPIs();
         renderStageSummaryBar();
         renderOrders();
+        renderReports(adminState.orders, adminState.quotes);
 
         if (adminState.activeModalFolio === folio) {
             openOrderDetailModal(folio);
@@ -981,7 +998,7 @@ function openOrderDetailModal(folio) {
             <div class="detail-box">
                 <h4>Pago y Etapa de Taller</h4>
                 <p><strong>Método:</strong> ${escapeHtml(payment.methodLabel || order.payment_method || '—')}</p>
-                <p><strong>Estado Pago:</strong> ${escapeHtml(order.payment_status || payment.status || '—')}</p>
+                <p><strong>Estado Pago:</strong> <span class="${isPaidStatus(order) ? 'badge-ok' : 'badge-warn'}">${escapeHtml(isPaidStatus(order) ? 'PAGADO' : (order.payment_status || payment.status || 'PENDIENTE'))}</span></p>
                 <p><strong>Referencia:</strong> ${escapeHtml(payment.reference || `REF-${folio}`)}</p>
                 <div style="margin-top:0.65rem;">
                     <label for="modal-stage-select" style="font-size:0.74rem;font-weight:700;display:block;margin-bottom:0.3rem;">ETAPA DE PRODUCCIÓN:</label>
@@ -1527,7 +1544,9 @@ function renderReports(orders, quotes) {
     const prodCounts = {};
     const clientCounts = {};
 
-    orders.forEach(o => {
+    // Contabilizar en reportes de ventas únicamente pedidos pagados
+    const paidOrders = (Array.isArray(orders) ? orders : []).filter(isPaidStatus);
+    paidOrders.forEach(o => {
         const items = Array.isArray(o.items) && o.items.length > 0 ? o.items : (o.order ? [o.order] : []);
         items.forEach(it => {
             const g = it.garmentName || 'Otro';
