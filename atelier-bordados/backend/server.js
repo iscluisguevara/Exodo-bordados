@@ -86,7 +86,57 @@ const STAFF_ROLES = ['Administrador', 'Diseñador', 'Producción', 'Ventas'];
 const VALID_ROLES = ['Administrador', 'admin', 'Diseñador', 'Producción', 'Ventas', 'Cliente', 'cliente'];
 const NON_ADMIN_ROLES = ['Diseñador', 'Producción', 'Ventas', 'Cliente', 'cliente'];
 const DEFAULT_PUBLIC_ROLE = 'cliente';
-const VALID_PAYMENT_METHODS = ['mercadopago', 'card', 'transfer', 'paypal', 'branch'];
+const VALID_PAYMENT_METHODS = [
+    'mercadopago',
+    'Mercado Pago',
+    'card',
+    'transfer',
+    'SPEI',
+    'paypal',
+    'PayPal',
+    'branch',
+    'Pago en sucursal'
+];
+
+function normalizePaymentMethod(rawMethod) {
+    const key = stripAccents(rawMethod || 'Pago en sucursal').trim().toLowerCase();
+    if (key === 'pago en sucursal' || key === 'sucursal' || key === 'branch') {
+        return {
+            method: 'Pago en sucursal',
+            methodLabel: 'Pago en sucursal',
+            defaultStatus: 'PENDIENTE_SUCURSAL'
+        };
+    }
+    if (key === 'mercado pago' || key === 'mercadopago') {
+        return {
+            method: 'Mercado Pago',
+            methodLabel: 'Mercado Pago Checkout Pro',
+            defaultStatus: 'pending'
+        };
+    }
+    if (key === 'spei' || key === 'transfer' || key === 'transferencia' || key === 'transferencia spei') {
+        return {
+            method: 'SPEI',
+            methodLabel: 'Transferencia Bancaria SPEI',
+            defaultStatus: 'PENDIENTE_COMPROBANTE_SPEI'
+        };
+    }
+    if (key === 'paypal') {
+        return {
+            method: 'PayPal',
+            methodLabel: 'PayPal',
+            defaultStatus: 'PAGADO'
+        };
+    }
+    if (key === 'card' || key === 'tarjeta' || key === 'tarjeta directa') {
+        return {
+            method: 'card',
+            methodLabel: 'Tarjeta de Crédito / Débito',
+            defaultStatus: 'PAGADO'
+        };
+    }
+    return null;
+}
 
 function stripAccents(value) {
     return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -626,12 +676,42 @@ async function ensureSupabaseDatabaseAndAdmin() {
         }
         await ensureQuotesTableReady();
         await ensureOrdersSchemaReady();
+        await ensureUserProfileColumnsReady();
         await ensureProductsTable();
         await ensureInventoryMaterialsTable();
-        console.log('[Supabase PostgreSQL] Conexión verificada, tablas quotes/orders/products/inventory_materials y cuenta Administrador aseguradas.');
+        console.log('[Supabase PostgreSQL] Conexión verificada, tablas quotes/orders/users/products/inventory_materials y cuenta Administrador aseguradas.');
     } catch (err) {
         console.error('[Supabase PostgreSQL] Aviso al verificar cuenta Administrador inicial:', err.message);
     }
+}
+
+let userProfileColsReadyPromise = null;
+
+async function ensureUserProfileColumnsReady() {
+    if (!IS_SUPABASE_CONFIGURED || !dbPool) return;
+    if (!userProfileColsReadyPromise) {
+        userProfileColsReadyPromise = (async () => {
+            const stmts = [
+                'ALTER TABLE public.users ADD COLUMN IF NOT EXISTS phone TEXT;',
+                'ALTER TABLE public.users ADD COLUMN IF NOT EXISTS address TEXT;',
+                'ALTER TABLE public.users ADD COLUMN IF NOT EXISTS rfc TEXT;',
+                'ALTER TABLE public.users ADD COLUMN IF NOT EXISTS razon_social TEXT;',
+                'ALTER TABLE public.users ADD COLUMN IF NOT EXISTS codigo_postal VARCHAR(15);',
+                'ALTER TABLE public.users ADD COLUMN IF NOT EXISTS regimen_fiscal TEXT;'
+            ];
+            for (const sql of stmts) {
+                try {
+                    await dbPool.query(sql);
+                } catch (e) {
+                    console.warn('[Supabase Users Profile DDL Notice]:', e.message);
+                }
+            }
+        })().catch((err) => {
+            userProfileColsReadyPromise = null;
+            console.warn('[Supabase Users Profile Schema Warning]:', err.message);
+        });
+    }
+    return userProfileColsReadyPromise;
 }
 
 let ordersSchemaReadyPromise = null;
@@ -1928,8 +2008,233 @@ app.post('/api/auth/google', async (req, res) => {
 });
 
 /**
- * 2D. PERFIL DEL USUARIO AUTENTICADO (No permite auto-modificación de rol)
+ * 2D. PERFIL DEL USUARIO AUTENTICADO Y DATOS DE FACTURACIÓN (RF-03)
+ * GET /api/user/profile y PUT /api/user/profile (+ alias /api/users/me)
+ * Lee y actualiza: name, phone, address, rfc, razon_social, codigo_postal y regimen_fiscal
+ * usando el ID del usuario autenticado en el token/sesión, con casts explícitos ::text.
  */
+function formatUserProfileRow(row) {
+    if (!row) return null;
+    const billing = row.billing && typeof row.billing === 'object' ? row.billing : {};
+    return {
+        id: String(row.id),
+        name: String(row.name || row.full_name || '').trim(),
+        email: String(row.email || '').trim(),
+        role: String(row.role || DEFAULT_PUBLIC_ROLE).trim(),
+        phone: row.phone ? String(row.phone).trim() : '',
+        address: row.address || row.billing_fiscal_address || row.billing_address || billing.fiscalAddress || '',
+        rfc: String(row.rfc || row.billing_rfc || billing.rfc || '').trim().toUpperCase(),
+        razon_social: String(row.razon_social || row.billing_razon_social || billing.razonSocial || '').trim(),
+        codigo_postal: String(row.codigo_postal || row.billing_postal_code || billing.postalCode || '').trim(),
+        regimen_fiscal: String(row.regimen_fiscal || billing.regimenFiscal || '').trim(),
+        updated_at: row.updated_at ? new Date(row.updated_at).toISOString() : null
+    };
+}
+
+app.get('/api/user/profile', requireAuth, async (req, res) => {
+    try {
+        const authId = String(req.authUser.id || '').trim();
+        const authEmail = String(req.authUser.email || '').trim().toLowerCase();
+
+        if (IS_SUPABASE_CONFIGURED && dbPool) {
+            await ensureUserProfileColumnsReady();
+            const { rows } = await dbPool.query(
+                `SELECT * FROM public.users
+                 WHERE id::text = $1::text OR LOWER(email::text) = LOWER($2::text)
+                 LIMIT 1`,
+                [authId, authEmail]
+            );
+            if (rows.length === 0) {
+                return res.status(404).json({ success: false, error: 'Usuario no encontrado en Supabase.' });
+            }
+            const profile = formatUserProfileRow(rows[0]);
+            return res.status(200).json({
+                success: true,
+                profile,
+                user: sanitizeUser(mapUserRowFromDb(rows[0]))
+            });
+        }
+
+        const localUser = await findUserByEmail(authEmail);
+        if (!localUser) {
+            return res.status(404).json({ success: false, error: 'Usuario no encontrado.' });
+        }
+        return res.status(200).json({
+            success: true,
+            profile: formatUserProfileRow(localUser),
+            user: sanitizeUser(localUser)
+        });
+    } catch (error) {
+        console.error('[RF-03 GET /api/user/profile Error]:', error);
+        return res.status(500).json({
+            success: false,
+            error: error.message || 'Error al consultar el perfil del usuario.'
+        });
+    }
+});
+
+app.put('/api/user/profile', requireAuth, async (req, res) => {
+    try {
+        const authId = String(req.authUser.id || '').trim();
+        const authEmail = String(req.authUser.email || '').trim().toLowerCase();
+        const body = req.body || {};
+
+        const hasName = body.name !== undefined;
+        const cleanName = hasName ? String(body.name || '').trim() : null;
+        if (hasName && !cleanName) {
+            return res.status(400).json({ success: false, error: 'El nombre no puede estar vacío.' });
+        }
+
+        const cleanPhone = body.phone !== undefined ? String(body.phone || '').trim() : undefined;
+        if (cleanPhone && !/^[\d\s+\-()]{7,20}$/.test(cleanPhone)) {
+            return res.status(400).json({
+                success: false,
+                error: 'El formato del teléfono no es válido (usa entre 7 y 20 dígitos/caracteres).'
+            });
+        }
+
+        const cleanAddress = body.address !== undefined ? String(body.address || '').trim() : undefined;
+
+        const cleanRfc = body.rfc !== undefined ? String(body.rfc || '').trim().toUpperCase() : undefined;
+        if (cleanRfc && !/^[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}$/.test(cleanRfc)) {
+            return res.status(400).json({
+                success: false,
+                error: 'El RFC debe tener un formato válido de 12 o 13 caracteres (ej. XAXX010101000).'
+            });
+        }
+
+        const cleanRazonSocial = body.razon_social !== undefined
+            ? String(body.razon_social || '').trim()
+            : (body.razonSocial !== undefined ? String(body.razonSocial || '').trim() : undefined);
+
+        const cleanCodigoPostal = body.codigo_postal !== undefined
+            ? String(body.codigo_postal || '').trim()
+            : (body.postalCode !== undefined ? String(body.postalCode || '').trim() : undefined);
+        if (cleanCodigoPostal && !/^\d{5}$/.test(cleanCodigoPostal)) {
+            return res.status(400).json({
+                success: false,
+                error: 'El código postal debe tener exactamente 5 dígitos (ej. 87350).'
+            });
+        }
+
+        const cleanRegimenFiscal = body.regimen_fiscal !== undefined
+            ? String(body.regimen_fiscal || '').trim()
+            : (body.regimenFiscal !== undefined ? String(body.regimenFiscal || '').trim() : undefined);
+
+        if (IS_SUPABASE_CONFIGURED && dbPool) {
+            await ensureUserProfileColumnsReady();
+            const existingRes = await dbPool.query(
+                `SELECT * FROM public.users
+                 WHERE id::text = $1::text OR LOWER(email::text) = LOWER($2::text)
+                 LIMIT 1`,
+                [authId, authEmail]
+            );
+            if (existingRes.rows.length === 0) {
+                return res.status(404).json({ success: false, error: 'Usuario no encontrado en Supabase.' });
+            }
+
+            const curRow = existingRes.rows[0];
+            const curProfile = formatUserProfileRow(curRow);
+            const nextName = cleanName !== null ? cleanName : curProfile.name;
+            const nextPhone = cleanPhone !== undefined ? (cleanPhone || null) : (curProfile.phone || null);
+            const nextAddress = cleanAddress !== undefined ? (cleanAddress || null) : (curProfile.address || null);
+            const nextRfc = cleanRfc !== undefined ? (cleanRfc || null) : (curProfile.rfc || null);
+            const nextRazonSocial = cleanRazonSocial !== undefined ? (cleanRazonSocial || null) : (curProfile.razon_social || null);
+            const nextCodigoPostal = cleanCodigoPostal !== undefined ? (cleanCodigoPostal || null) : (curProfile.codigo_postal || null);
+            const nextRegimenFiscal = cleanRegimenFiscal !== undefined ? (cleanRegimenFiscal || null) : (curProfile.regimen_fiscal || null);
+
+            const syncedBilling = (nextRazonSocial || nextRfc || nextCodigoPostal || nextAddress || nextRegimenFiscal)
+                ? {
+                      razonSocial: nextRazonSocial || '',
+                      rfc: nextRfc || '',
+                      billingEmail: curRow.billing_email || curRow.email,
+                      fiscalAddress: nextAddress || '',
+                      postalCode: nextCodigoPostal || '',
+                      regimenFiscal: nextRegimenFiscal || ''
+                  }
+                : null;
+
+            const { rows } = await dbPool.query(
+                `UPDATE public.users
+                 SET name = $1::text,
+                     full_name = $2::text,
+                     phone = $3::text,
+                     address = $4::text,
+                     rfc = $5::text,
+                     razon_social = $6::text,
+                     codigo_postal = $7::text,
+                     regimen_fiscal = $8::text,
+                     billing_razon_social = $9::text,
+                     billing_rfc = $10::text,
+                     billing_address = $11::text,
+                     billing_fiscal_address = $12::text,
+                     billing_postal_code = $13::text,
+                     billing = $14::jsonb,
+                     updated_at = NOW()
+                 WHERE id::text = $15::text
+                 RETURNING *`,
+                [
+                    nextName,
+                    nextName,
+                    nextPhone,
+                    nextAddress,
+                    nextRfc,
+                    nextRazonSocial,
+                    nextCodigoPostal,
+                    nextRegimenFiscal,
+                    nextRazonSocial,
+                    nextRfc,
+                    nextAddress,
+                    nextAddress,
+                    nextCodigoPostal,
+                    syncedBilling ? JSON.stringify(syncedBilling) : null,
+                    String(curRow.id)
+                ]
+            );
+
+            const updatedRow = rows[0];
+            const safeUser = sanitizeUser(mapUserRowFromDb(updatedRow));
+            const refreshedToken = createSessionToken(safeUser);
+
+            return res.status(200).json({
+                success: true,
+                profile: formatUserProfileRow(updatedRow),
+                user: safeUser,
+                token: refreshedToken,
+                message: 'Perfil y datos de facturación actualizados correctamente.'
+            });
+        }
+
+        const localUser = await findUserByEmail(authEmail);
+        if (!localUser) {
+            return res.status(404).json({ success: false, error: 'Usuario no encontrado.' });
+        }
+        if (cleanName !== null) localUser.name = cleanName;
+        if (cleanPhone !== undefined) localUser.phone = cleanPhone;
+        if (cleanAddress !== undefined) localUser.address = cleanAddress;
+        if (cleanRfc !== undefined) localUser.rfc = cleanRfc;
+        if (cleanRazonSocial !== undefined) localUser.razon_social = cleanRazonSocial;
+        if (cleanCodigoPostal !== undefined) localUser.codigo_postal = cleanCodigoPostal;
+        if (cleanRegimenFiscal !== undefined) localUser.regimen_fiscal = cleanRegimenFiscal;
+
+        const persistedUser = await saveOrUpdateUser(localUser);
+        const safeUser = sanitizeUser(persistedUser);
+        return res.status(200).json({
+            success: true,
+            profile: formatUserProfileRow(localUser),
+            user: safeUser,
+            token: createSessionToken(safeUser),
+            message: 'Perfil actualizado correctamente.'
+        });
+    } catch (error) {
+        console.error('[RF-03 PUT /api/user/profile Error]:', error);
+        return res.status(500).json({
+            success: false,
+            error: error.message || 'No se pudo actualizar el perfil en Supabase.'
+        });
+    }
+});
+
 app.get('/api/users/me', requireAuth, async (req, res) => {
     try {
         const user = await findUserByEmail(req.authUser.email);
@@ -2148,13 +2453,16 @@ app.post('/api/orders', async (req, res) => {
             });
         }
 
-        const paymentMethod = (payment && payment.method) ? String(payment.method) : 'branch';
-        if (!VALID_PAYMENT_METHODS.includes(paymentMethod)) {
+        const rawMethod = (payment && payment.method) || req.body?.payment_method || req.body?.paymentMethod || 'Pago en sucursal';
+        const resolvedMethod = normalizePaymentMethod(rawMethod);
+        if (!resolvedMethod) {
             return res.status(400).json({
                 success: false,
-                error: `Método de pago no soportado: ${paymentMethod}.`
+                error: `Método de pago no soportado: "${rawMethod}". Métodos permitidos: Pago en sucursal, Mercado Pago, SPEI, PayPal.`
             });
         }
+
+        const paymentMethod = resolvedMethod.method;
 
         const folio = await generateUniqueOrderFolio();
         const validation = await prepareValidatedOrderItemsAndPricing({
@@ -2172,27 +2480,24 @@ app.post('/api/orders', async (req, res) => {
 
         const { processedItems, subtotal, discount, tax, total, appliedCoupon } = validation;
 
-        const paymentStatusMap = {
-            mercadopago: 'pending',
-            card: 'PAGADO',
-            paypal: 'PAGADO',
-            transfer: 'PENDIENTE_COMPROBANTE_SPEI',
-            branch: 'PENDIENTE_PAGO_SUCURSAL'
-        };
-
         const rawProvidedPayStatus = (payment && payment.status) ? String(payment.status).trim() : '';
-        const resolvedPayStatus = rawProvidedPayStatus
-            ? (isPaidPaymentStatus(rawProvidedPayStatus) ? 'PAGADO' : rawProvidedPayStatus)
-            : paymentStatusMap[paymentMethod];
+        // Para 'Pago en sucursal', garantizar siempre payment_status = 'PENDIENTE_SUCURSAL' en creación
+        const resolvedPayStatus = paymentMethod === 'Pago en sucursal'
+            ? 'PENDIENTE_SUCURSAL'
+            : (rawProvidedPayStatus
+                  ? (isPaidPaymentStatus(rawProvidedPayStatus) ? 'PAGADO' : rawProvidedPayStatus)
+                  : resolvedMethod.defaultStatus);
 
         const sanitizedPayment = {
             method: paymentMethod,
-            methodLabel: (payment && payment.methodLabel) ? String(payment.methodLabel) : paymentMethod,
+            methodLabel: (payment && payment.methodLabel) ? String(payment.methodLabel) : resolvedMethod.methodLabel,
             status: resolvedPayStatus,
-            reference: (payment && payment.reference) ? String(payment.reference) : `REF-${folio}`,
+            reference: (payment && payment.reference)
+                ? String(payment.reference)
+                : (paymentMethod === 'Pago en sucursal' ? `SUCURSAL-${folio}` : `REF-${folio}`),
             cardLast4: (paymentMethod === 'card' && payment && payment.cardLast4) ? String(payment.cardLast4).slice(-4) : null,
             cardHolder: (paymentMethod === 'card' && payment && payment.cardHolder) ? String(payment.cardHolder).trim() : null,
-            paypalEmail: (paymentMethod === 'paypal' && payment && payment.paypalEmail) ? String(payment.paypalEmail).trim() : null
+            paypalEmail: (paymentMethod === 'PayPal' && payment && payment.paypalEmail) ? String(payment.paypalEmail).trim() : null
         };
 
         const normalizedBilling = normalizeBilling(billing);

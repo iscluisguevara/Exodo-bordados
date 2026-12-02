@@ -21,7 +21,12 @@ CREATE TABLE IF NOT EXISTS public.users (
     avatar_url TEXT NULL,
     google_oauth_disabled BOOLEAN NOT NULL DEFAULT FALSE,
     billing_name TEXT NULL,
+    phone TEXT NULL,
+    address TEXT NULL,
     rfc TEXT NULL,
+    razon_social TEXT NULL,
+    codigo_postal VARCHAR(15) NULL,
+    regimen_fiscal TEXT NULL,
     billing_razon_social VARCHAR(255) NULL,
     billing_rfc VARCHAR(20) NULL,
     billing_email VARCHAR(255) NULL,
@@ -37,6 +42,14 @@ CREATE TABLE IF NOT EXISTS public.users (
         OR (google_id IS NULL AND auth_provider = 'local' AND google_oauth_disabled = TRUE)
     )
 );
+
+-- Migraciones idempotentes RF-03 para perfil y facturación de clientes en public.users
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS phone TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS address TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS rfc TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS razon_social TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS codigo_postal VARCHAR(15);
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS regimen_fiscal TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_users_email_lower ON public.users (LOWER(email));
 CREATE INDEX IF NOT EXISTS idx_users_role ON public.users (role);
