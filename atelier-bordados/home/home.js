@@ -773,3 +773,233 @@ async function loadAdminCatalogProducts() {
 }
 
 window.addEventListener('DOMContentLoaded', loadAdminCatalogProducts);
+
+
+// ============================================================================
+// RF-17: GALERÍA DE TRABAJOS REALIZADOS (PORTAFOLIO CON FILTROS Y LIGHTBOX)
+// ============================================================================
+const PORTFOLIO_ITEMS = [
+    {
+        id: 'work-hoodie-dragon',
+        category: 'bordado',
+        tag: 'BORDADO 3D • 12,500 PUNTADAS',
+        title: 'Hoodie Boxy 450 GSM — Bordado Espalda & Pecho',
+        desc: 'Sudadera negra heavyweight con bordado de alta densidad en hilo rayon metálico y contorno satín en relieve.',
+        image: '../assets/gallery/hoodie-bordado-1.jpg',
+        gradient: 'linear-gradient(135deg, #161618, #302a24)',
+        emblem: '✦ HOODIE 450 GSM',
+        specs: ['Técnica: Bordado 3D Tatami + Satín', 'Prenda: Hoodie Boxy Felpa Francesa', 'Densidad: 12,500 puntadas', 'Acabado: Hilo dorado y marfil'],
+        garment3d: 'hoodie',
+        quoteCategory: 'Bordado en playeras / camisas'
+    },
+    {
+        id: 'work-hoodie-minimal',
+        category: 'bordado',
+        tag: 'BORDADO TONO SOBRE TONO',
+        title: 'Hoodie Editorial — Monograma Minimalista',
+        desc: 'Bordado discreto tono sobre tono en pecho izquierdo con refuerzo interno termoadhesivo para máximo confort.',
+        image: '../assets/gallery/hoodie-bordado-2.jpg',
+        gradient: 'linear-gradient(135deg, #272b28, #141715)',
+        emblem: '✦ MONOGRAMA EDITORIAL',
+        specs: ['Técnica: Bordado plano alta precisión', 'Prenda: Hoodie Verde Olivo 450 GSM', 'Densidad: 5,800 puntadas', 'Uso: Marca de ropa independiente'],
+        garment3d: 'hoodie',
+        quoteCategory: 'Bordado en playeras / camisas'
+    },
+    {
+        id: 'work-oxford-corp',
+        category: 'bordado',
+        tag: 'BORDADO CORPORATIVO • 8,400 PUNTADAS',
+        title: 'Uniformes Ejecutivos Camisa Oxford',
+        desc: 'Escudo corporativo bordado en hilo satinado sobre camisa 100% algodón egipcio para despacho arquitectónico.',
+        image: '../assets/gallery/camisa-oxford.jpg',
+        gradient: 'linear-gradient(135deg, #1b2230, #0f131c)',
+        emblem: '✦ ESCUDO CORPORATIVO',
+        specs: ['Técnica: Bordado en hilo rayon', 'Prenda: Camisa Manga Larga Oxford', 'Densidad: 8,400 puntadas', 'Pedido: Lote de 45 uniformes'],
+        garment3d: 'long-shirt',
+        quoteCategory: 'Bordado en playeras / camisas'
+    },
+    {
+        id: 'work-tshirt-dtf',
+        category: 'bordado',
+        tag: 'ESTAMPADO DTF HD • 300 DPI',
+        title: 'Playera Crewneck Streetwear 280 GSM',
+        desc: 'Ilustración a todo color con degradados nítidos y tinta elástica que resiste más de 60 ciclos de lavado.',
+        image: '../assets/gallery/playera-dtf.jpg',
+        gradient: 'linear-gradient(135deg, #2b1e2c, #161018)',
+        emblem: '◈ STREETWEAR DTF HD',
+        specs: ['Técnica: Transferencia DTF HD 300 DPI', 'Prenda: Playera Heavyweight 280 GSM', 'Tacto: Ligero y respirable', 'Edición: Colección limitada'],
+        garment3d: 'tshirt',
+        quoteCategory: 'Bordado en playeras / camisas'
+    },
+    {
+        id: 'work-cap-puff',
+        category: 'gorras',
+        tag: 'HEADWEAR • RELIEVE PUFF 3D',
+        title: 'Gorra Estructurada 6 Paneles',
+        desc: 'Bordado frontal en alto relieve con espuma 3D sobre sarga de algodón cepillado y detalle lateral.',
+        image: '../assets/gallery/gorra-3d.jpg',
+        gradient: 'linear-gradient(135deg, #4b1d24, #261013)',
+        emblem: '◈ GORRA PUFF 3D',
+        specs: ['Técnica: Bordado 3D Puff (2.5 mm)', 'Prenda: Gorra 6 paneles sarga', 'Densidad: 7,200 puntadas', 'Cierre: Hebilla metálica ajustable'],
+        garment3d: 'cap',
+        quoteCategory: 'Bordado en gorras'
+    },
+    {
+        id: 'work-beanie-shield',
+        category: 'gorras',
+        tag: 'HEADWEAR • TEJIDO ACANALADO',
+        title: 'Gorro Beanie Fisherman con Escudo',
+        desc: 'Parche bordado directo sobre doblez frontal grueso con estabilizador especial para tejido de punto.',
+        image: '../assets/gallery/beanie-bordado.jpg',
+        gradient: 'linear-gradient(135deg, #332a22, #1a1510)',
+        emblem: '✦ BEANIE FISHERMAN',
+        specs: ['Técnica: Bordado directo con entretela', 'Prenda: Beanie punto acanalado', 'Densidad: 6,100 puntadas', 'Acabado: Borde satín cerrado'],
+        garment3d: 'beanie',
+        quoteCategory: 'Bordado en gorras'
+    },
+    {
+        id: 'work-drinkware-set',
+        category: 'tazas',
+        tag: 'SUBLIMACIÓN HD & GRABADO LÁSER',
+        title: 'Tazas Cerámica 11oz y Termos 20oz',
+        desc: 'Línea corporativa de termos de acero inoxidable grabados con láser de fibra y tazas sublimadas full-color.',
+        image: '../assets/gallery/tazas-termos.jpg',
+        gradient: 'linear-gradient(135deg, #21302c, #111917)',
+        emblem: '▣ DRINKWARE PREMIUM',
+        specs: ['Técnica: Sublimación HD y Láser', 'Material: Cerámica AA / Acero 304', 'Durabilidad: Resistente a microondas y lavado', 'Pedido: Kit bienvenida empresarial'],
+        garment3d: null,
+        quoteCategory: 'Tazas y vasos personalizados'
+    },
+    {
+        id: 'work-print-kit',
+        category: 'imprenta',
+        tag: 'IMPRENTA GRAN FORMATO & PAPELERÍA',
+        title: 'Lonas Publicitarias y Tarjetas Mate',
+        desc: 'Lonas frontlit 13oz con ojillos metálicos y tarjetas de presentación en couché 350g con laminado mate.',
+        image: '../assets/gallery/imprenta-lonas.jpg',
+        gradient: 'linear-gradient(135deg, #3c3226, #1d1812)',
+        emblem: '▣ IMPRENTA & LONAS',
+        specs: ['Técnica: Impresión UV / Offset digital', 'Material: Lona 13oz + Couché 350g', 'Acabado: Laminado mate y bastilla', 'Entrega: Producción express 48h'],
+        garment3d: null,
+        quoteCategory: 'Tarjetas y lonas publicitarias'
+    }
+];
+
+function initPortfolioGallery() {
+    const grid = document.getElementById('portfolio-gallery-grid');
+    const filterBar = document.getElementById('gallery-filters');
+    const lightbox = document.getElementById('gallery-lightbox');
+    if (!grid) return;
+
+    const renderGallery = (filter = 'all') => {
+        const items = filter === 'all'
+            ? PORTFOLIO_ITEMS
+            : PORTFOLIO_ITEMS.filter(item => item.category === filter);
+
+        grid.innerHTML = items.map(item => `
+            <article class="gallery-card" data-work-id="${item.id}">
+                <div class="gallery-media-wrap">
+                    <img src="${item.image}" alt="${item.title}" loading="lazy"
+                         onerror="this.style.display='none'; this.nextElementSibling.classList.remove('hidden');">
+                    <div class="gallery-fallback-visual hidden" style="background: ${item.gradient};">
+                        <span class="gallery-fallback-emblem">${item.emblem}</span>
+                        <span class="gallery-fallback-sub">Éxodo Taller</span>
+                    </div>
+                    <span class="gallery-badge-overlay">${item.tag}</span>
+                </div>
+                <div class="gallery-info">
+                    <h3>${item.title}</h3>
+                    <p>${item.desc}</p>
+                    <div class="gallery-card-footer">
+                        <span>Ver ficha técnica</span>
+                        <strong>Ver detalle →</strong>
+                    </div>
+                </div>
+            </article>
+        `).join('');
+
+        grid.querySelectorAll('.gallery-card').forEach(card => {
+            card.addEventListener('click', () => {
+                const work = PORTFOLIO_ITEMS.find(w => w.id === card.dataset.workId);
+                if (work) openGalleryLightbox(work);
+            });
+        });
+    };
+
+    const openGalleryLightbox = (work) => {
+        if (!lightbox) return;
+        const imgEl = document.getElementById('lightbox-img');
+        const fallbackEl = document.getElementById('lightbox-fallback');
+        const tagEl = document.getElementById('lightbox-tag');
+        const titleEl = document.getElementById('lightbox-title');
+        const descEl = document.getElementById('lightbox-desc');
+        const specsEl = document.getElementById('lightbox-specs');
+        const ctaEl = document.getElementById('lightbox-cta');
+
+        imgEl.style.display = 'block';
+        fallbackEl.classList.add('hidden');
+        fallbackEl.style.background = work.gradient;
+        fallbackEl.innerHTML = `<span class="gallery-fallback-emblem">${work.emblem}</span><span class="gallery-fallback-sub">${work.tag}</span>`;
+        imgEl.onerror = () => {
+            imgEl.style.display = 'none';
+            fallbackEl.classList.remove('hidden');
+        };
+        imgEl.src = work.image;
+        imgEl.alt = work.title;
+
+        tagEl.textContent = work.tag;
+        titleEl.textContent = work.title;
+        descEl.textContent = work.desc;
+        specsEl.innerHTML = work.specs.map(s => `<li>✦ ${s}</li>`).join('');
+
+        if (work.garment3d) {
+            ctaEl.textContent = 'Personalizar prenda similar en 3D →';
+            ctaEl.href = `../Models/models.html?garment=${encodeURIComponent(work.garment3d)}`;
+            ctaEl.onclick = null;
+        } else {
+            ctaEl.textContent = 'Solicitar cotización similar →';
+            ctaEl.href = '#cotizacion';
+            ctaEl.onclick = (e) => {
+                e.preventDefault();
+                closeGalleryLightbox();
+                const catSelect = document.getElementById('quote-category');
+                if (catSelect) catSelect.value = work.quoteCategory;
+                document.getElementById('cotizacion')?.scrollIntoView({ behavior: 'smooth' });
+            };
+        }
+
+        lightbox.classList.remove('hidden');
+        lightbox.setAttribute('aria-hidden', 'false');
+    };
+
+    const closeGalleryLightbox = () => {
+        if (!lightbox) return;
+        lightbox.classList.add('hidden');
+        lightbox.setAttribute('aria-hidden', 'true');
+    };
+
+    if (filterBar) {
+        filterBar.querySelectorAll('[data-gallery-filter]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                filterBar.querySelectorAll('[data-gallery-filter]').forEach(b => b.classList.remove('active'));
+                btn.classList.add('active');
+                renderGallery(btn.dataset.galleryFilter);
+            });
+        });
+    }
+
+    if (lightbox) {
+        lightbox.querySelectorAll('[data-close-lightbox]').forEach(el => {
+            el.addEventListener('click', closeGalleryLightbox);
+        });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && !lightbox.classList.contains('hidden')) {
+                closeGalleryLightbox();
+            }
+        });
+    }
+
+    renderGallery('all');
+}
+
+window.addEventListener('DOMContentLoaded', initPortfolioGallery);

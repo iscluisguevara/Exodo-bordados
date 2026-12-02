@@ -1150,3 +1150,267 @@ input[type="range"] {
         flex-wrap: wrap;
     }
 }
+
+/* ============================================================================
+   RF-17: GALERÍA DE TRABAJOS REALIZADOS (PORTAFOLIO + FILTROS + LIGHTBOX)
+   ============================================================================ */
+.gallery-filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+    margin-bottom: 1.75rem;
+}
+
+.gallery-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(275px, 1fr));
+    gap: 1.4rem;
+}
+
+.gallery-card {
+    background: #ffffff;
+    border: 1px solid var(--border-hairline);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    cursor: pointer;
+    transition: transform 0.25s ease, box-shadow 0.25s ease, border-color 0.25s ease;
+}
+
+.gallery-card:hover {
+    transform: translateY(-4px);
+    border-color: var(--accent-gold);
+    box-shadow: 0 14px 32px rgba(22, 22, 22, 0.08);
+}
+
+.gallery-media-wrap {
+    position: relative;
+    aspect-ratio: 4 / 3;
+    overflow: hidden;
+    background: #1a1a1d;
+}
+
+.gallery-media-wrap img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    transition: transform 0.45s ease;
+}
+
+.gallery-card:hover .gallery-media-wrap img {
+    transform: scale(1.05);
+}
+
+.gallery-fallback-visual {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 1.25rem;
+    text-align: center;
+    color: #f7f4ee;
+    gap: 0.4rem;
+}
+
+.gallery-fallback-visual.hidden {
+    display: none;
+}
+
+.gallery-fallback-emblem {
+    font-family: 'Cormorant Garamond', Georgia, serif;
+    font-size: 1.35rem;
+    letter-spacing: 0.08em;
+    font-weight: 600;
+}
+
+.gallery-fallback-sub {
+    font-size: 0.72rem;
+    opacity: 0.8;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+}
+
+.gallery-badge-overlay {
+    position: absolute;
+    top: 0.75rem;
+    left: 0.75rem;
+    background: rgba(20, 20, 22, 0.82);
+    backdrop-filter: blur(6px);
+    color: #f8f5ef;
+    font-size: 0.65rem;
+    font-weight: 600;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    padding: 0.3rem 0.6rem;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.gallery-info {
+    padding: 1.15rem 1.2rem 1.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    flex: 1;
+}
+
+.gallery-info h3 {
+    font-family: 'Cormorant Garamond', Georgia, serif;
+    font-size: 1.32rem;
+    font-weight: 600;
+    color: var(--ink);
+    line-height: 1.2;
+}
+
+.gallery-info p {
+    font-size: 0.82rem;
+    color: var(--ink-muted);
+    line-height: 1.5;
+    flex: 1;
+}
+
+.gallery-card-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-top: 0.7rem;
+    margin-top: 0.4rem;
+    border-top: 1px solid var(--border-hairline);
+    font-size: 0.74rem;
+    color: var(--ink-muted);
+}
+
+.gallery-card-footer strong {
+    color: var(--accent-gold);
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+/* Modal Lightbox */
+.gallery-lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: 1200;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1.25rem;
+}
+
+.gallery-lightbox.hidden {
+    display: none;
+}
+
+.gallery-lightbox-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(15, 15, 17, 0.78);
+    backdrop-filter: blur(4px);
+}
+
+.gallery-lightbox-dialog {
+    position: relative;
+    z-index: 1;
+    background: #ffffff;
+    border: 1px solid var(--border-hairline);
+    max-width: 880px;
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1.15fr 1fr;
+    overflow: hidden;
+    box-shadow: 0 25px 60px rgba(0, 0, 0, 0.35);
+}
+
+.gallery-lightbox-close {
+    position: absolute;
+    top: 0.85rem;
+    right: 0.85rem;
+    z-index: 2;
+    width: 34px;
+    height: 34px;
+    border: 1px solid var(--border-hairline);
+    background: rgba(255, 255, 255, 0.92);
+    color: var(--ink);
+    font-size: 0.95rem;
+    cursor: pointer;
+}
+
+.gallery-lightbox-close:hover {
+    background: var(--ink);
+    color: #ffffff;
+}
+
+.gallery-lightbox-media {
+    background: #171719;
+    min-height: 340px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.gallery-lightbox-media img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.gallery-lightbox-body {
+    padding: 2rem 1.75rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+}
+
+.gallery-modal-tag {
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--accent-gold);
+}
+
+.gallery-lightbox-body h3 {
+    font-family: 'Cormorant Garamond', Georgia, serif;
+    font-size: 1.75rem;
+    line-height: 1.15;
+    color: var(--ink);
+}
+
+.gallery-lightbox-body p {
+    font-size: 0.86rem;
+    color: var(--ink-muted);
+    line-height: 1.55;
+}
+
+.gallery-modal-specs {
+    list-style: none;
+    padding: 0.85rem 0;
+    margin: 0.25rem 0;
+    border-top: 1px solid var(--border-hairline);
+    border-bottom: 1px solid var(--border-hairline);
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    font-size: 0.8rem;
+    color: var(--ink);
+}
+
+.gallery-modal-actions {
+    margin-top: auto;
+    padding-top: 0.5rem;
+}
+
+@media (max-width: 780px) {
+    .gallery-lightbox-dialog {
+        grid-template-columns: 1fr;
+        max-height: 90vh;
+        overflow-y: auto;
+    }
+    .gallery-lightbox-media {
+        min-height: 230px;
+    }
+}

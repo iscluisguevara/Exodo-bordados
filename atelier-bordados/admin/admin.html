@@ -8,6 +8,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/admin/admin.css">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
 </head>
 <body>
     <!-- BARRA SUPERIOR -->
@@ -424,6 +425,22 @@
                 </div>
             </div>
 
+            <!-- GRÁFICAS VISUALES DE VENTAS (RF-14 — CHART.JS) -->
+            <div class="reports-charts-grid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:1.25rem; margin:1.25rem 0;">
+                <div class="report-box">
+                    <h3>Gráfica: Ingresos por Período (MXN)</h3>
+                    <div style="position:relative; height:260px; width:100%;">
+                        <canvas id="chart-sales-period"></canvas>
+                    </div>
+                </div>
+                <div class="report-box">
+                    <h3>Gráfica: Productos Más Vendidos</h3>
+                    <div style="position:relative; height:260px; width:100%;">
+                        <canvas id="chart-top-products"></canvas>
+                    </div>
+                </div>
+            </div>
+
             <div class="reports-tables-grid">
                 <div class="report-box">
                     <h3>Ventas por Período (Solo Pagados)</h3>
@@ -550,5 +567,110 @@
     <div id="admin-toast" class="admin-toast is-hidden" hidden></div>
 
     <script src="admin.js?v=20261201e"></script>
+
+    <script>
+    (function initReportCharts() {
+        let salesChart = null;
+        let productsChart = null;
+
+        const parseNumber = (text) => {
+            const clean = String(text || '').replace(/[^0-9.-]+/g, '');
+            const num = parseFloat(clean);
+            return Number.isFinite(num) ? num : 0;
+        };
+
+        const renderSalesChart = () => {
+            const canvas = document.getElementById('chart-sales-period');
+            const tbody = document.getElementById('report-sales-period-tbody');
+            if (!canvas || !tbody || typeof Chart === 'undefined') return;
+
+            const labels = [];
+            const values = [];
+            tbody.querySelectorAll('tr').forEach(tr => {
+                const cells = tr.querySelectorAll('td');
+                if (cells.length >= 4) {
+                    labels.push(cells[0].textContent.trim());
+                    values.push(parseNumber(cells[3].textContent));
+                }
+            });
+
+            if (salesChart) salesChart.destroy();
+            salesChart = new Chart(canvas, {
+                type: 'bar',
+                data: {
+                    labels: labels.length ? labels : ['Sin datos'],
+                    datasets: [{
+                        label: 'Ingresos (MXN)',
+                        data: values.length ? values : [0],
+                        backgroundColor: 'rgba(181, 148, 91, 0.85)',
+                        borderColor: '#161616',
+                        borderWidth: 1,
+                        borderRadius: 4
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: { legend: { display: false } },
+                    scales: {
+                        y: {
+                            beginAtZero: true,
+                            ticks: { callback: (v) => '$' + Number(v).toLocaleString('es-MX') }
+                        }
+                    }
+                }
+            });
+        };
+
+        const renderProductsChart = () => {
+            const canvas = document.getElementById('chart-top-products');
+            const tbody = document.getElementById('report-top-products-tbody');
+            if (!canvas || !tbody || typeof Chart === 'undefined') return;
+
+            const labels = [];
+            const values = [];
+            tbody.querySelectorAll('tr').forEach(tr => {
+                const cells = tr.querySelectorAll('td');
+                if (cells.length >= 3) {
+                    labels.push(cells[0].textContent.trim());
+                    values.push(parseNumber(cells[1].textContent));
+                }
+            });
+
+            if (productsChart) productsChart.destroy();
+            productsChart = new Chart(canvas, {
+                type: 'doughnut',
+                data: {
+                    labels: labels.length ? labels : ['Sin datos'],
+                    datasets: [{
+                        label: 'Unidades vendidas',
+                        data: values.length ? values : [1],
+                        backgroundColor: ['#161616', '#b5945b', '#4b1d24', '#2c3e35', '#6b645c', '#8c734b']
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: {
+                        legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 11 } } }
+                    }
+                }
+            });
+        };
+
+        const observeTable = (id, callback) => {
+            const el = document.getElementById(id);
+            if (!el) return;
+            const observer = new MutationObserver(() => callback());
+            observer.observe(el, { childList: true, subtree: true });
+            callback();
+        };
+
+        window.addEventListener('DOMContentLoaded', () => {
+            observeTable('report-sales-period-tbody', renderSalesChart);
+            observeTable('report-top-products-tbody', renderProductsChart);
+        });
+    })();
+    </script>
 </body>
 </html>
