@@ -2049,6 +2049,7 @@ function initUIEvents() {
 }
 
 // Cargar prendas extra creadas desde el Panel Admin con modelo 3D asignado
+// Cargar prendas desde Supabase: actualiza las base sin duplicarlas y agrega solo las nuevas
 async function loadAdmin3DProducts() {
     try {
         const res = await fetch('/api/products');
@@ -2060,11 +2061,36 @@ async function loadAdmin3DProducts() {
         const list = document.getElementById('garment-list');
         if (!list) return;
 
+        const syncedBaseModels = new Set();
         let indexCount = list.querySelectorAll('.garment-card').length;
 
         custom3D.forEach(p => {
-            indexCount++;
             const base = GARMENT_CATALOG[p.model3d];
+            const existingBaseCard = list.querySelector(`.garment-card[data-model="${p.model3d}"]:not([data-custom-id])`);
+
+            // Si ya existe la tarjeta base para este modelo 3D, solo actualizamos sus datos desde Supabase
+            if (existingBaseCard && !syncedBaseModels.has(p.model3d)) {
+                syncedBaseModels.add(p.model3d);
+                base.name = p.name;
+                base.basePrice = Number(p.price);
+
+                const nameEl = existingBaseCard.querySelector('.garment-info strong');
+                const descEl = existingBaseCard.querySelector('.garment-info small');
+                const priceEl = existingBaseCard.querySelector('.garment-price');
+                if (nameEl) nameEl.textContent = p.name;
+                if (descEl && p.description) descEl.textContent = p.description;
+                if (priceEl) priceEl.textContent = `$${Number(p.price).toLocaleString()}`;
+
+                if (orderState.garmentType === p.model3d) {
+                    orderState.garmentName = p.name;
+                    orderState.basePrice = Number(p.price);
+                    if (typeof updateDynamicPricing === 'function') updateDynamicPricing();
+                }
+                return;
+            }
+
+            // Si es un producto adicional creado en el Panel Admin, sí lo agregamos al final
+            indexCount++;
             const btn = document.createElement('button');
             btn.className = 'garment-card';
             btn.dataset.model = p.model3d;
@@ -2080,8 +2106,7 @@ async function loadAdmin3DProducts() {
             `;
 
             btn.addEventListener('click', () => {
-                const baseCard = list.querySelector(`.garment-card[data-model="${p.model3d}"]:not([data-custom-id])`);
-                if (baseCard) baseCard.click();
+                if (existingBaseCard) existingBaseCard.click();
 
                 list.querySelectorAll('.garment-card').forEach(c => c.classList.remove('active'));
                 btn.classList.add('active');
