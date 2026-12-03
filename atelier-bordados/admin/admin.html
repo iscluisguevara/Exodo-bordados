@@ -441,44 +441,58 @@
                 </div>
             </div>
 
-            <div class="reports-tables-grid">
-                <div class="report-box">
-                    <h3>Ventas por Período (Solo Pagados)</h3>
-                    <div class="table-wrap">
-                        <table>
-                            <thead>
-                                <tr>
-                                    <th>Fecha</th>
-                                    <th>Mes</th>
-                                    <th>Pedidos</th>
-                                    <th>Ingresos</th>
-                                </tr>
-                            </thead>
-                            <tbody id="report-sales-period-tbody">
-                                <tr><td colspan="4">Cargando reporte...</td></tr>
-                            </tbody>
-                        </table>
+            <!-- SUB-PESTAÑAS DE NAVEGACIÓN RÁPIDA EN REPORTES (RF-14) -->
+            <div class="report-subtabs-bar" style="display:flex; flex-wrap:wrap; gap:0.5rem; margin:1.25rem 0 1rem; border-bottom:1px solid #e5dfd5; padding-bottom:0.75rem;">
+                <button type="button" class="btn-dark report-subtab active" data-report-subtab="sales-products">Ventas y Productos</button>
+                <button type="button" class="btn-outline report-subtab" data-report-subtab="clients">Clientes Frecuentes</button>
+                <button type="button" class="btn-outline report-subtab" data-report-subtab="pending">Pedidos Pendientes</button>
+                <button type="button" class="btn-outline report-subtab" data-report-subtab="quotes">Cotizaciones Especiales</button>
+            </div>
+
+            <!-- SUB-PANEL 1: VENTAS POR PERÍODO Y PRODUCTOS MÁS VENDIDOS -->
+            <div class="report-subpanel" id="report-subpanel-sales-products">
+                <div class="reports-tables-grid">
+                    <div class="report-box">
+                        <h3>Ventas por Período (Solo Pagados)</h3>
+                        <div class="table-wrap">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th>Fecha</th>
+                                        <th>Mes</th>
+                                        <th>Pedidos</th>
+                                        <th>Ingresos</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="report-sales-period-tbody">
+                                    <tr><td colspan="4">Cargando reporte...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <div class="report-box">
+                        <h3>Productos Más Vendidos</h3>
+                        <div class="table-wrap">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th>Producto</th>
+                                        <th>Cantidad</th>
+                                        <th>Monto</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="report-top-products-tbody">
+                                    <tr><td colspan="3">Cargando productos...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
                     </div>
                 </div>
+            </div>
 
-                <div class="report-box">
-                    <h3>Productos Más Vendidos</h3>
-                    <div class="table-wrap">
-                        <table>
-                            <thead>
-                                <tr>
-                                    <th>Producto</th>
-                                    <th>Cantidad</th>
-                                    <th>Monto</th>
-                                </tr>
-                            </thead>
-                            <tbody id="report-top-products-tbody">
-                                <tr><td colspan="3">Cargando productos...</td></tr>
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-
+            <!-- SUB-PANEL 2: CLIENTES FRECUENTES -->
+            <div class="report-subpanel is-hidden" id="report-subpanel-clients" hidden>
                 <div class="report-box">
                     <h3>Clientes Frecuentes</h3>
                     <div class="table-wrap">
@@ -496,9 +510,19 @@
                         </table>
                     </div>
                 </div>
+            </div>
 
+            <!-- SUB-PANEL 3: PEDIDOS PENDIENTES CON PAGINACIÓN -->
+            <div class="report-subpanel is-hidden" id="report-subpanel-pending" hidden>
                 <div class="report-box">
-                    <h3>Pedidos Pendientes (Pago o Entrega)</h3>
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem; margin-bottom:0.75rem;">
+                        <h3 style="margin:0;">Pedidos Pendientes (Pago o Entrega)</h3>
+                        <div id="pending-pagination-controls" style="display:flex; align-items:center; gap:0.5rem; font-size:0.85rem;">
+                            <button type="button" id="btn-pending-prev" class="btn-outline" style="padding:0.35rem 0.7rem;">← Anterior</button>
+                            <span id="pending-page-indicator" style="font-weight:600; color:#5c554c;">Página 1</span>
+                            <button type="button" id="btn-pending-next" class="btn-outline" style="padding:0.35rem 0.7rem;">Siguiente →</button>
+                        </div>
+                    </div>
                     <div class="table-wrap">
                         <table>
                             <thead>
@@ -518,9 +542,12 @@
                 </div>
             </div>
 
-            <div class="report-box" style="margin-top: 1.25rem;">
-                <h3>Cotizaciones Especiales Recibidas</h3>
-                <ul id="report-quotes-list"></ul>
+            <!-- SUB-PANEL 4: COTIZACIONES ESPECIALES RECIBIDAS -->
+            <div class="report-subpanel is-hidden" id="report-subpanel-quotes" hidden>
+                <div class="report-box">
+                    <h3>Cotizaciones Especiales Recibidas</h3>
+                    <ul id="report-quotes-list"></ul>
+                </div>
             </div>
         </section>
     </main>
@@ -669,6 +696,74 @@
         window.addEventListener('DOMContentLoaded', () => {
             observeTable('report-sales-period-tbody', renderSalesChart);
             observeTable('report-top-products-tbody', renderProductsChart);
+            // Sub-pestañas de Reportes
+            const subtabButtons = document.querySelectorAll('.report-subtab');
+            const subpanels = document.querySelectorAll('.report-subpanel');
+            subtabButtons.forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const target = btn.dataset.reportSubtab;
+                    subtabButtons.forEach(b => {
+                        const active = b === btn;
+                        b.classList.toggle('active', active);
+                        b.classList.toggle('btn-dark', active);
+                        b.classList.toggle('btn-outline', !active);
+                    });
+                    subpanels.forEach(panel => {
+                        const show = panel.id === `report-subpanel-${target}`;
+                        panel.classList.toggle('is-hidden', !show);
+                        panel.hidden = !show;
+                    });
+                });
+            });
+
+            // Paginación de 6 en 6 para Pedidos Pendientes
+            const PENDING_PER_PAGE = 6;
+            let pendingPage = 1;
+            const pendingTbody = document.getElementById('report-pending-orders-tbody');
+            const prevBtn = document.getElementById('btn-pending-prev');
+            const nextBtn = document.getElementById('btn-pending-next');
+            const indicator = document.getElementById('pending-page-indicator');
+
+            const applyPendingPagination = () => {
+                if (!pendingTbody) return;
+                const rows = Array.from(pendingTbody.querySelectorAll('tr'));
+                const totalPages = Math.max(1, Math.ceil(rows.length / PENDING_PER_PAGE));
+                if (pendingPage > totalPages) pendingPage = totalPages;
+
+                const start = (pendingPage - 1) * PENDING_PER_PAGE;
+                const end = start + PENDING_PER_PAGE;
+
+                rows.forEach((tr, idx) => {
+                    tr.style.display = (idx >= start && idx < end) ? '' : 'none';
+                });
+
+                if (indicator) {
+                    indicator.textContent = `Página ${pendingPage} de ${totalPages} (${rows.length})`;
+                }
+                if (prevBtn) prevBtn.disabled = pendingPage <= 1;
+                if (nextBtn) nextBtn.disabled = pendingPage >= totalPages;
+            };
+
+            prevBtn?.addEventListener('click', () => {
+                if (pendingPage > 1) {
+                    pendingPage--;
+                    applyPendingPagination();
+                }
+            });
+
+            nextBtn?.addEventListener('click', () => {
+                pendingPage++;
+                applyPendingPagination();
+            });
+
+            if (pendingTbody) {
+                const pendingObserver = new MutationObserver(() => {
+                    pendingPage = 1;
+                    applyPendingPagination();
+                });
+                pendingObserver.observe(pendingTbody, { childList: true });
+                applyPendingPagination();
+            }
         });
     })();
     </script>
